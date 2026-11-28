@@ -5600,3 +5600,15 @@ again, which is not a thing a quiet afternoon fixes.
 **Inferred mood:** a guess - no new word from the owner on this part.
 
 **Where it stands / next:** in the working tree, not committed; the engine pin not committed.
+
+### 2026-11-29 00:50 - Session 83, continued: release 1.0.3 - Step 286
+**Asked:** "go also include the 4k fix too. also does the game have variable fps? ..." - to build it and release it as 1.0.3; at the publishing question, "Publish now".
+**Built:** nothing new in the game: the version number, the five platforms' files, the release and its notes, the front page and guides moved to it.
+**Broke / dead ends:** the Linux data test run and a script watching the builds were stopped by the system for low memory and not restarted; a Python one-liner lost its backslashes to the shell (written to a file instead); the Linux release program has no `--perf-log`, so its capped rate was not measured; the first draft of the notes claimed walls on a level wider than its window, caught by a review before publishing.
+**Decision:** published without an Android start on the owner's word.
+**Assets check:** `git status` shows nothing from `reference/` or `out/`; nothing of the original's staged; this release's captures deleted afterwards.
+**[CLIP] --:--** - none. **[BROLL]** - none.
+**Numbers:** 8 release files verified by anonymous download; Windows CI 57 passed, 46 skipped; 126 of 128 recorded plays at 1920x1080; Apple data 930 files byte for byte.
+**Inferred mood:** a guess - wants it out to the players now.
+
+**Where it stands / next:** 1.0.3 is the latest release; waiting for word from a real phone.
