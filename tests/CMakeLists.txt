@@ -47,7 +47,9 @@
 add_executable(test_mp test_mp.cpp ${CMAKE_SOURCE_DIR}/game/Route.cpp)
 target_link_libraries(test_mp PRIVATE Supersonic::TestHarness SupersonicCore MagicPortalsSim MagicPortalsGame)
 if (MSVC)
-    target_compile_options(test_mp PRIVATE /W4)
+    # /bigobj: test_mp_layer.cpp (36,000 lines of suites) passed the object file's 65,279-section limit (C1128) under the MSVC 14.52 of GitHub's
+    # windows runner on 2026-12-02 (planning step 291), where the Build Tools' 14.50 had still compiled it. The option only widens the object format.
+    target_compile_options(test_mp PRIVATE /W4 /bigobj)
 else()
     target_compile_options(test_mp PRIVATE -Wall -Wextra)
 endif()

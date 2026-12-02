@@ -35661,3 +35661,13 @@ R-B (H2: the player steps on the lift door's button while A walks back toward th
 **FILES.** `docs/install.md`, `docs/parity-backlog.md`, `tools/package/release.py`, `tools/package/test_release.py`, this record. No golden, route, recorded play or pin changed.
 
 **LEFT FOR THE OWNER.** (1) THE CAUSE IS UNRESOLVED. PLAY-11 lists the questions to put to the player; the answer that matters most is the two logs, copied before the game is started again. (2) `docs/install.md` reaches players when this commit is pushed; the `PLAYING.txt` line when the next release is made. (3) THE IN-GAME WORDING, optional: a plain, translated message when a level is refused because a file cannot be opened. It is a new string in each of the eleven language files (ten without a native reader, LANG-1) and it would not stop whatever removed the files; not done. (4) Stamping the zip's entries with the release's date in place of 1980-01-01: the benefit is unproven; not done.
+
+## Step 291 - The test program compiles on GitHub's newer MSVC (CI-2; GAMEPLAY: none; BUILD OPTION: `/bigobj` for `test_mp` on MSVC; no program, engine or data change)
+
+**What happened.** The `ci.yml` job `windows`, dispatched on the version commit of 2026-12-02 (run 46879024341, commit 62c5a67), stopped in its step *Build (program and suites)*: `tests\test_mp_layer.cpp : fatal error C1128: number of sections exceeded object file format limit: compile with /bigobj`, at ninja's step 345 of 347, under the runner's MSVC 14.52.37025 (the program itself, built by `release.yml` on the same commit, was fine). Every step after it (the test run, the release-program build, the fixture runs) was skipped or failed for want of a build. The file is 36,313 lines (steps 287 and 288 added to it); the Build Tools on the maker's PC (14.50) had compiled it, and `ci.yml`'s run of 2026-11-28 (run 46175823593) had built it.
+
+**What changed.** `tests/CMakeLists.txt`: on MSVC `test_mp` is compiled with `/W4 /bigobj` (a comment says why). `/bigobj` only widens the object file's section table; no code, test, program or data changes.
+
+**Checked.** MSVC 14.50 on the maker's PC, `tools\parity\port_build.bat --target test_mp`: 99 steps, 0 warnings, `test_mp.exe` linked (not launched: Smart App Control). That does NOT show the fix works, because 14.50 never failed; the runner's compiler is the test, and its result is written in step 290's record.
+
+**FILES.** `tests/CMakeLists.txt`, this record.
