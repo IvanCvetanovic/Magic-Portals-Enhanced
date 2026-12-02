@@ -1043,6 +1043,9 @@ def playing_windows(version, arch, redist_names, data, dev):
              'IF IT DOES NOT START',
              '  * With no usable Vulkan driver the game shows ONE message box, beginning "No Vulkan graphics driver was found" (or "The Vulkan graphics driver cannot be used"),',
              '    and names vulkan-1.dll; the same words are in the log. They are written in the program and a test checks them; the box has not been seen on a PC without a driver.',
+             # PLAY-11 (planning step 289): one report of a box that is not the game's and of files that were gone; the cause is unknown, so the line says what is known and where the guide says what to check.
+             '  * A box called "Fatal Error" about files "unexpectedly modified or removed", or a level that cannot be opened: the game has no such box (its own is titled "Magic Portals") and deletes none of its game files, as far as its source shows.',
+             '    Unpack the whole zip again into a normal folder, look at Windows Security\'s Protection history, and see docs/install.md, "Windows PC", at https://github.com/IvanCvetanovic/Magic-Portals-Enhanced',
              '  * Read the log (next section) and send it with a report.', '',
              'WHERE THE GAME WRITES',
              '  * Your medals, the sound and music switches, the achievements, your control choices, your frame rate and your language choice: %APPDATA%\\Magic Portals',

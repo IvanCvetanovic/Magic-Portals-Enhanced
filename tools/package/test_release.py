@@ -851,7 +851,9 @@ class TheWindowsArchive(ArchiveCase):
             text = z.read('MagicPortals-%s-windows-x64/PLAYING.txt' % OTHER_VERSION).decode('utf-8')
         for word in ('Start MagicPortals.exe', 'Vulkan 1.0 or newer', 'No Vulkan graphics driver was found', 'vulkan-1.dll', '%APPDATA%\\Magic Portals', 'language.json', 'your language choice', '%TEMP%\\magicportals.log',
                      'magicportals.prev.log', 'does NOT carry it', 'VCRUNTIME140.dll', 'Media Feature Pack', 'has not been seen on a PC without a driver',
-                     'were not seen on a PC that lacked', 'LICENSE and NOTICE.md', OTHER_VERSION):
+                     'were not seen on a PC that lacked', 'LICENSE and NOTICE.md', OTHER_VERSION,
+                     # PLAY-11 (step 289): the line that sends a player whose files vanished to the guide's entry; the words are the ones the player will see on screen and in the guide
+                     'A box called "Fatal Error"', 'its own is titled "Magic Portals"', 'Protection history', 'docs/install.md, "Windows PC"'):
             self.assertIn(word, text)
 
     def test_the_texts_of_an_archive_hold_none_of_the_words_of_the_list(self):
