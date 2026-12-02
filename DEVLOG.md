@@ -5648,3 +5648,13 @@ again, which is not a thing a quiet afternoon fixes.
 **Inferred mood:** a guess - tired of the waiting on GitHub's queues, satisfied the audit caught the overstatements before the players read them.
 
 **Where it stands / next:** 1.0.4 is the latest release (`gh release edit v1.0.3 --latest` takes it back); players on 1.0.3 get the fix only by installing it. Waiting for: a start of the APK on a phone, the players' answers (version, a double shot at a chapter 4 torch, whether closing the game clears the walls, the log files and security software of the vanished-files report). Smart App Control is on: no Windows suite or Windows file start until Ivan decides.
+
+### 2026-12-02 16:58 - Session 84, continued: the owner's answer on 1.0.4
+**Asked:** my last report asked for a start of the 1.0.4 APK on his phone and told him the players' answers are the only thing that can confirm the fix. He answered: "it runs on my phone" and that he will contact the people and ask them to download and try the new version and say whether the bugs still happen.
+**Built:** nothing in the game. The live release notes' Android line said the file had been started on no phone; it now says it had not before publishing and that the maker has since started it on a phone of their own (the phone and what was played were not recorded). Step 290's "Not checked" and the entry above still say the APK was started on no phone: that was true when written.
+**Broke / dead ends:** none. I did not ask which phone or whether it was installed over 1.0.3 or fresh, so the notes claim only that it starts.
+**Assets check:** `git status` shows nothing from `reference/` or `out/`.
+**[CLIP] --:--** - none. **[BROLL]** - none.
+**Inferred mood:** a guess - content that the release works for him; the players' answers are still to come.
+
+**Where it stands / next:** 1.0.4 is the latest release; waiting for the players to try it. If a wall or a frozen enemy still appears, the first questions are which chapter 4 torch levels were played earlier in the same app run and whether closing the app clears it.
