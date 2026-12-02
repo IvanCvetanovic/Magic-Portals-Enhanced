@@ -167,6 +167,8 @@ bool LoadData(const std::string& levelPath, const std::string& dataDirectory,
     // And what holds a placed pair shut: a moving platform or a lift at a portal
     // (teleportToOther's platform gate, planning step 136), beside the transit it gates.
     if (!Portals::LoadGate(portDataDirectory + "/transit.json", read.portals, error)) return false;
+    // And where a traveller who would arrive inside a block is put: the search's step, limit and directions (planning step 288, ARRIVE-1).
+    if (!Portals::LoadArrival(portDataDirectory + "/transit.json", read.portals, error)) return false;
     // linearMotion's shared arithmetic - the frame its step is capped at and the
     // turn it wraps at - which a placed portal's own hover is taken over
     // (ETHCallback_portal #1-10). One reading of motions.json rather than a second

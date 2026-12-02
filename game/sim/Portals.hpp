@@ -22,7 +22,9 @@
 // - Whatever comes into a portal goes out of its partner, as the original sends
 //   it (transit.json, decoded): at the partner itself, its velocity turned back,
 //   a body's whole and the player's in y only (Portal::ExitVelocity), and in a zero-gravity level the
-//   player's zero (Teleport: invertLinearVelocity's no_gravity branch). Placed
+//   player's zero (Teleport: invertLinearVelocity's no_gravity branch). A capsule
+//   traveller whose centre would be inside a block comes out at the nearest
+//   place clear of every static solid instead (Rules::arrival, step 288). Placed
 //   ends are then spent; static ends stay. For a while after each traversal,
 //   entries are ignored.
 // - Only the player travels, and bodies whose entity says `teleportable` 1. The
@@ -166,6 +168,19 @@ struct Rules {
         double radiusShare = 0.0;          // of portalCollisionRadius: 0.4, so 5.6 units
     };
     GateRules gate;
+
+    // WHERE A TRAVELLER IS PUT DOWN WHO WOULD ARRIVE INSIDE A BLOCK (transit.json `arrival_clearance`; planning step 288, ARRIVE-1). A portal can open inside a
+    // platform, a block or a bridge, and the traveller is put exactly at it, as the original puts him. The engine's contact then has no way out of a hull for a
+    // capsule whose axis crosses its surface (CollisionHull.cpp:476, :481: the world's UP), and a second solid pushing back holds him there for good (2-27's top
+    // block under the ceiling, 4-26's block against the wall). A capsule traveller whose centre would be inside a hull is put at the nearest place his whole capsule
+    // is clear of every solid: a search over rings `searchStepPx` apart out to `searchLimitPx`, each ring tried in `directions` directions in a fixed order
+    // (Portals.cpp, PutClearOfBlock). A limit of zero is the search switched off, as a hand-built Rules has it: he is put at the exit itself.
+    struct ArrivalRules {
+        double searchStepPx = 0.0;
+        double searchLimitPx = 0.0;
+        int directions = 0;
+    };
+    ArrivalRules arrival;
 };
 
 // Enhanced's portals.json: its placement, consumption and transit objects.
@@ -175,6 +190,9 @@ bool LoadRules(const std::string& path, Rules& out, std::string& error);
 
 // transit.json's `platform_gate`, read strictly: at least one name, a share above 0.
 bool LoadGate(const std::string& path, Rules& out, std::string& error);
+
+// transit.json's `arrival_clearance`, read strictly: a step above zero, a limit of at least a step, and a whole number of directions, four or more.
+bool LoadArrival(const std::string& path, Rules& out, std::string& error);
 
 // The port's own placement.json, over the top: the two decoded radii, and the
 // antiportal manager's entity and Scale. All must be there, the numbers above

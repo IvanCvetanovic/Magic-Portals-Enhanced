@@ -1,6 +1,7 @@
 #include "sim/Portals.hpp"
 
 #include "core/Components.hpp"
+#include "core/DetMath.hpp"
 #include "core/Json.hpp"
 #include "core/PhysicsSystem.hpp"
 #include "sim/Impacts.hpp"
@@ -119,6 +120,91 @@ glm::dvec2 LowerOutOfOverhead(entt::registry& registry, entt::entity body, const
     return at;
 }
 
+// WHERE A CAPSULE TRAVELLER WHOSE CENTRE WOULD BE INSIDE A BLOCK IS PUT (planning step 288, ARRIVE-1: a player's picture of 2-27, and 4-26).
+//
+// A portal can open inside a platform, a block or a bridge: a shot's ray starts 8 units out and meets no body it starts inside (Shot.cpp), the head-height retry can
+// start inside one, and the traveller is put at the portal's point exactly, as the original puts him (teleportToOther: SetPositionXY of the partner). LowerOutOfOverhead
+// skips this case on purpose (it tests a centre OUTSIDE the hull). And it is the case the engine cannot get out of: its contact of a capsule with a hull answers the
+// world's UP when the axis runs through the hull's surface (CollisionHull.cpp:476, :481), whichever face that is, and where a second solid pushes the other way the two
+// corrections cancel on every tick. In 2-27 the top block (x 108 to 172, y -12 to 20) overlaps the ceiling's collider, so he rests at y 9.07 for good, ungrounded, with
+// the walk pad ignored in the air (Player.cpp); in 4-26 the block against the left wall holds him the same.
+//
+// A capsule whose CENTRE is inside a static or kinematic hull he collides with is therefore moved to the nearest place where the capsule overlaps NO solid: the
+// hulls, and the boxes (the ceiling, the walls, the doors) and every other kind Impacts::ShapeOf handles, and the bodies the solver moves too, because the way out of
+// a block is not always the nearest face's: in 2-27 straight up is the ceiling, and the nearest clear place is beside the block and under the ceiling, 18 units off. The search is bounded and deterministic
+// (transit.json `arrival_clearance`): rings of searchStepPx out to searchLimitPx, each tried in `directions` directions from straight up and clockwise, and the first clear
+// place wins; with none he is put where the exit says, as before. His velocity is not touched (Teleport sets it after this).
+//
+// What it leaves alone: an arrival whose centre is outside every hull, whatever the capsule overlaps (a floor, where the engine's UP is right; a wall; a hull's side
+// face), which is every arrival of the 128 recorded plays; a body that is not a capsule (a crate); and a centre deep inside a BOX (the colliders are 2 m deep, so a point
+// more than 50 units from every in-plane face is pushed along z, which is locked, CollisionSAT.cpp:298-309: the investigation's C3, not covered). Knights are capsules
+// and come through here too. The original is INFERRED to push a circle out by its nearest face (Box2D b2CollideCircle.cpp:93-102) and NOT measured (backlog CLIP-2): this
+// puts him out at once, where Box2D would ease him out over a few ticks, and the two agree on the end state only where the nearest face is the way out.
+glm::dvec2 PutClearOfBlock(entt::registry& registry, entt::entity body, const glm::dvec2& atPx,
+                           const Rules::ArrivalRules& arrival) {
+    const auto* capsule = registry.try_get<CapsuleColliderComponent>(body);
+    if (capsule == nullptr || !(arrival.searchStepPx > 0.0) || !(arrival.searchLimitPx >= arrival.searchStepPx) ||
+        arrival.directions < 4) {
+        return atPx;
+    }
+    const double radiusPx = static_cast<double>(capsule->radius) * Units::kPixelsPerMetre;
+    const double centreUpPx = static_cast<double>(capsule->center.y) * Units::kPixelsPerMetre; // 0 for the player
+    const double halfAxisPx =
+        std::max(static_cast<double>(capsule->height) * 0.5 - static_cast<double>(capsule->radius), 0.0) *
+        Units::kPixelsPerMetre;
+    const glm::dvec2 centrePx(atPx.x, atPx.y - centreUpPx);
+
+    // What he could be set against within the search, as the engine's own broad phase names it, as far as any part of his capsule can reach. The ones he does not
+    // collide with (layers) and triggers (ShapeOf) are left out. The order the registry holds them in does not matter: a place is clear of all of them or it is not.
+    // A body the solver moves (a crate, a stone, a knight) is never what he is INSIDE of for this purpose, but it is where he must not be put: put down touching
+    // one, the next step pressed him into the block beside him (the sweep's 2-19, where a rolling stone did it).
+    std::vector<entt::entity> candidates;
+    Supersonic::PhysicsSystem::OverlapSphere(
+        registry, Units::ToWorld(atPx.x, atPx.y),
+        Units::ToMetres(arrival.searchLimitPx + radiusPx + halfAxisPx + std::fabs(centreUpPx) + kAxisClearancePx), candidates, body, false);
+    std::vector<Impacts::Shape> solids;
+    bool centreInHull = false;
+    for (const entt::entity solid : candidates) {
+        const auto* rigid = registry.try_get<RigidBodyComponent>(solid);
+        const bool moved = rigid != nullptr && !rigid->isKinematic;
+        if (!Impacts::Collides(registry, body, solid)) continue;
+        Impacts::Shape shape;
+        if (!Impacts::ShapeOf(registry, solid, shape) || shape.core.empty()) continue;
+        if (!moved && registry.try_get<ConvexHullColliderComponent>(solid) != nullptr && shape.core.size() >= 3 &&
+            OutlineHolds(shape.core, centrePx)) {
+            centreInHull = true;
+        }
+        solids.push_back(std::move(shape));
+    }
+    if (!centreInHull) return atPx;
+
+    const auto clearAt = [&](const glm::dvec2& at) {
+        Impacts::Shape self;
+        self.core = {glm::dvec2(at.x, at.y - centreUpPx - halfAxisPx), glm::dvec2(at.x, at.y - centreUpPx + halfAxisPx)};
+        self.radiusPx = radiusPx;
+        for (const Impacts::Shape& solid : solids) {
+            if (Impacts::Between(self, solid).px < kAxisClearancePx) return false;
+        }
+        return true;
+    };
+
+    // Straight up first, then clockwise (+y is down, so up is -y); DetMath, so every C runtime tries the same points.
+    std::vector<glm::dvec2> ways;
+    for (int i = 0; i < arrival.directions; ++i) {
+        const float angle = static_cast<float>(6.283185307179586 * i / arrival.directions);
+        ways.emplace_back(Supersonic::DetMath::sin(angle), -Supersonic::DetMath::cos(angle));
+    }
+    const int rings = static_cast<int>(std::floor(arrival.searchLimitPx / arrival.searchStepPx));
+    for (int ring = 1; ring <= rings; ++ring) {
+        const double reachPx = ring * arrival.searchStepPx;
+        for (const glm::dvec2& way : ways) {
+            const glm::dvec2 at = atPx + way * reachPx;
+            if (clearAt(at)) return at;
+        }
+    }
+    return atPx;
+}
+
 // portal_system.gd:230-261, in the Godot project's space: pixels, +y down. Placed
 // portals are never turned, so rotate_to_exit would turn through nothing here.
 // The port plays the original's invert (transit.json): the traveller comes out
@@ -131,7 +217,7 @@ glm::dvec2 LowerOutOfOverhead(entt::registry& registry, entt::entity body, const
 // owner, 2026-11-20: "when I come out of the portal I am moving in some weird direction instead of
 // staying at the same place"; the original's footage of 4-05 shows him still at the exit).
 void Teleport(entt::registry& registry, entt::entity body, const glm::dvec2& exitPx, const Portal::Transit& transit,
-              bool character, bool noGravity) {
+              const Rules::ArrivalRules& arrival, bool character, bool noGravity) {
     auto& transform = registry.get<TransformComponent>(body);
     auto& rigid = registry.get<RigidBodyComponent>(body);
     // What lies on or against the traveller wakes before it goes (sim/Resting): a sleeper whose support leaves would hang in the air.
@@ -139,9 +225,10 @@ void Teleport(entt::registry& registry, entt::entity body, const glm::dvec2& exi
     const glm::dvec2 velocityPx(rigid.velocity.x * Units::kPixelsPerMetre, -rigid.velocity.y * Units::kPixelsPerMetre);
     glm::dvec2 exitVelocityPx = Portal::ExitVelocity(velocityPx, 0.0, 0.0, transit, character);
     if (character && noGravity) exitVelocityPx = glm::dvec2(0.0);
-    // Put down where the exit says, but not with his axis through the underside of a platform over it (LowerOutOfOverhead).
-    const glm::dvec2 destinationPx =
-        LowerOutOfOverhead(registry, body, Portal::ExitPosition(exitPx, exitVelocityPx, transit));
+    // Put down where the exit says, but not with his centre inside a block (PutClearOfBlock, step 288) and not with his axis through the underside of a platform
+    // over it (LowerOutOfOverhead, step 229). The first returns the point as it is unless his centre would be inside a hull, which is the case the second skips.
+    const glm::dvec2 destinationPx = LowerOutOfOverhead(
+        registry, body, PutClearOfBlock(registry, body, Portal::ExitPosition(exitPx, exitVelocityPx, transit), arrival));
     const glm::vec3 destination = Units::ToWorld(destinationPx.x, destinationPx.y);
     transform.position = glm::vec3(destination.x, destination.y, transform.position.z);
     rigid.velocity =
@@ -443,6 +530,51 @@ bool LoadGate(const std::string& path, Rules& out, std::string& error) {
         return false;
     }
     out.gate = read;
+    return true;
+}
+
+bool LoadArrival(const std::string& path, Rules& out, std::string& error) {
+    namespace Json = Supersonic::Json;
+
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        error = path + ": cannot open";
+        return false;
+    }
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    // Named, not a temporary: Json::Parser holds its text by reference.
+    const std::string text = buffer.str();
+
+    Json::Parser parser(text);
+    Json::Value root;
+    if (!parser.Parse(root)) {
+        error = path + ": " + parser.Error();
+        return false;
+    }
+    const Json::Value& block = root["arrival_clearance"];
+    if (!block.IsObject()) {
+        error = path + ": arrival_clearance is an object";
+        return false;
+    }
+    Rules::ArrivalRules read;
+    if (!block["search_step_px"].IsNumber() || !(block["search_step_px"].AsNumber(0.0) > 0.0)) {
+        error = path + ": arrival_clearance.search_step_px is a number above zero";
+        return false;
+    }
+    read.searchStepPx = block["search_step_px"].AsNumber(0.0);
+    if (!block["search_limit_px"].IsNumber() || !(block["search_limit_px"].AsNumber(0.0) >= read.searchStepPx)) {
+        error = path + ": arrival_clearance.search_limit_px is a number of at least one step";
+        return false;
+    }
+    read.searchLimitPx = block["search_limit_px"].AsNumber(0.0);
+    const double directions = block["directions"].IsNumber() ? block["directions"].AsNumber(0.0) : 0.0;
+    if (!(directions >= 4.0) || directions != std::floor(directions)) {
+        error = path + ": arrival_clearance.directions is a whole number, four or more";
+        return false;
+    }
+    read.directions = static_cast<int>(directions);
+    out.arrival = read;
     return true;
 }
 
@@ -1178,7 +1310,7 @@ void State::Tick(entt::registry& registry, const ScriptClock::Step& step) {
                 const glm::dvec2 secondPx = secondEnd.atPx;
                 const auto carry = [&](entt::entity body, const glm::dvec2& fromPx, const glm::dvec2& toPx) {
                     const glm::dvec2 travellerPx = Units::ToPixels(registry.get<TransformComponent>(body).position);
-                    Teleport(registry, body, toPx, rules.transit, body == shooter, noGravity);
+                    Teleport(registry, body, toPx, rules.transit, rules.arrival, body == shooter, noGravity);
                     transits.push_back(Traversal{travellerPx, fromPx, toPx});
                 };
                 if (inSecond != entt::null) carry(inSecond, secondPx, firstPx);
@@ -1273,7 +1405,7 @@ void State::Tick(entt::registry& registry, const ScriptClock::Step& step) {
                                        ? statics[static_cast<std::size_t>(entry.end.key)].atPx
                                        : placedWithId(entry.end.key)->atPx;
         const glm::dvec2 travellerPx = Units::ToPixels(registry.get<TransformComponent>(entry.body).position);
-        Teleport(registry, entry.body, exitPx, rules.transit, entry.body == shooter, noGravity);
+        Teleport(registry, entry.body, exitPx, rules.transit, rules.arrival, entry.body == shooter, noGravity);
         transits.push_back(Traversal{travellerPx, entryPx, exitPx});
         ++traversals;
         // A placed pair carried something, so neither end is refunded if it is

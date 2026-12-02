@@ -71,5 +71,34 @@
     ],
     "entities": ["moving_platform", "lift", "lift.ent"],
     "radius_share": 0.4
+  },
+
+  "arrival_clearance": {
+    "_source": [
+      "WHERE A TRAVELLER IS PUT DOWN WHO WOULD ARRIVE INSIDE A BLOCK (planning step 288, ARRIVE-1). The original puts the traveller exactly at the partner portal's point",
+      "(teleportToOther, bytes 144944..145873: SetPositionXY(other.GetPositionXY())), and a portal can open inside a platform, a block or a bridge (a shot's ray starts",
+      "8 units out and skips a body it starts inside, Shot.cpp), so the original's traveller can arrive inside one too. What the original's Box2D then does is NOT measured",
+      "(backlog CLIP-2): b2CollidePolygonAndCircle takes the face of greatest separation, which would push a circle out by its nearest face (b2CollideCircle.cpp:93-102,",
+      "read-only reference). The port's engine has no such answer for a capsule whose axis crosses a hull's surface (CollisionHull.cpp:476 and :481 answer the world's UP), and",
+      "in 2-27 (the top block under the ceiling) and 4-26 (the left block against the wall) a second solid pushes the other way, so the wizard rests inside for good.",
+      "Portals.cpp PutClearOfBlock puts a capsule traveller whose CENTRE would be inside a hull at the nearest place his whole capsule is clear of every solid (the bodies the solver moves too), found by a",
+      "bounded search: rings of search_step_px out to search_limit_px, each ring in `directions` directions, the first clear place winning, so the nearest within a step and,",
+      "among equals, the first in the fixed order. Nothing else is touched: a traveller whose centre is outside every hull is put where the exit says, as before.",
+      "",
+      "Every number below is the port's own and marked _guess: nothing in the original says them. They bound a search and set where he is put to within one step."
+    ],
+    "_guess": true,
+    "search_step_px": 1.0,
+    "_search_step_note": "One pixel: he is put within a pixel of the nearest clear place, far finer than the game's 256-unit view shows, and 1 px rings out to the limit are 96 rings of 32 tries.",
+    "search_limit_px": 96.0,
+    "_search_limit_note": [
+      "The way out of the nearest face of the deepest hull is at most 32 (the deepest centre in any of the 972 CollisionPolygon2D of out/levels is 32 units from the nearest face:",
+      "the bridge01 beams are 64 thick, read from every level on 2026-12-02) + 9 (his axis's half length) + 9.1 (his radius) + 0.5 (the margin kAxisClearancePx) = 50.6; the reported cases, as the suite",
+      "tests/test_mp_arrival.cpp measures them, move him 18 (2-27's direct exit, beside the block under the ceiling), 23, 30 and 29 (its three shots) and 30 (4-26, straight up).",
+      "96 is the 50.6 rounded up to take a second solid in the way (a sweep of every level's hulls found a move of 93 at the most), and no further: the longer the",
+      "search the likelier the nearest clear place is across a thin wall. A traveller with no clear place within it is put at the exit itself, as before."
+    ],
+    "directions": 32,
+    "_directions_note": "Every 11.25 degrees, from straight up and clockwise (up, right, down and left are among them), so a tie between equally near places goes to the first in that order, whatever order the registry holds the solids in."
   }
 }
