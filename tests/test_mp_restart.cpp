@@ -21,7 +21,10 @@
 //    and none walks in place (the stall detector lives in THIS test: the sim has none).
 //
 // MUTATION CHECK (the step's record has the run): with the destroy loop for the knights' bodies out of MagicPortalsLayer::unloadLevel, the census, the
-// detach sweep and the pins fail; with it in, they pass. The knight-free control passes either way.
+// detach sweep and the pins failed; with it in, they passed. The knight-free control passed either way. THAT HOLDS ONLY UNTIL THE SWEEP THAT ENDS unloadLevel (step 287)
+// IS IN: it destroys the forgotten knight bodies at the end of the same unload, so with the loop out and the sweep in the registry is clean again and the census, the
+// detach census and the pins PASS - the one thing that fails is the count of the sweep's own log lines (GuardLines, which the cases below read). The record of the
+// review of steps 287 and 288 has the run and the checks that failed.
 //
 // AND THE SECOND LEAK, the torch's light wall (planning step 287, LIGHTWALL-1). The census above counted rigid bodies and sphere, box and capsule
 // colliders, and the wall is a convex hull: it counts them now, which is the one thing that could not see the leak. A put-out of the torch inside the
@@ -163,8 +166,13 @@ void press(MagicPortalsLayer& layer, entt::registry& registry, const char* actio
 // The lines the log holds that say a guard acted: the layer's sweep at the end of unloadLevel, Demolish::Restore's and LevelBuilder's. A normal run
 // - every level, retries, skips, a torch put out early - leaves them nothing to say, which is what says the bodies are taken down where they are
 // made and not by a guard that catches them after.
+//
+// THE LOG IS A RING of 2048 entries that drops the oldest (core/Log.cpp), and with the sweep in place this reading is the ONLY detector of a body some list
+// forgot: the sweep heals it, so the census, the detach census and the retry pins see a clean registry whether or not the list held it. A silence read from a log
+// that has dropped entries proves nothing - the lines the ring let go may have been the sweep's - so each dropped entry counts as one line here, and a long
+// window can never turn a leak into a pass.
 std::size_t GuardLines() {
-    std::size_t lines = 0;
+    std::size_t lines = Log::DroppedCount();
     for (const Log::Entry& entry : Log::Snapshot()) {
         if (entry.category != "Magic Portals") continue;
         if (entry.message.find("left behind by the level") != std::string::npos || entry.message.find("Demolish::Restore") != std::string::npos ||
@@ -759,6 +767,20 @@ void AnEarlyPutOutOfTheTorchLeavesNothingOfTheLevelBehind() {
     CHECK_MSG(GuardLines() == 0, "the put-out, the retry and the skip left the sweep or a guard something to say (" + std::to_string(GuardLines()) + " line(s))");
 }
 
+// The reading above is only worth something if a log that overflowed cannot read as silent. A cleared log has nothing; then more entries than the ring holds, none of
+// them a guard's: the count is the dropped ones, not zero, and a cleared log reads as silent again.
+void AnOverflowedLogIsNotASilence() {
+    constexpr int kMoreThanTheRing = 2100; // core/Log.cpp's kCapacity is 2048
+    Log::Clear();
+    CHECK_MSG(GuardLines() == 0 && Log::DroppedCount() == 0, "a cleared log is silent");
+    for (int i = 0; i < kMoreThanTheRing; ++i) Log::Submit(Log::Level::Trace, "test_mp_restart", "filler for the overflow case");
+    CHECK_MSG(Log::DroppedCount() == static_cast<std::size_t>(kMoreThanTheRing) - 2048, "the ring let the oldest go: " + std::to_string(Log::DroppedCount()) + " dropped");
+    CHECK_MSG(GuardLines() == Log::DroppedCount() && GuardLines() > 0,
+              "none of what is left is a guard's, yet the silence is refused: " + std::to_string(GuardLines()) + " line(s) counted");
+    Log::Clear();
+    CHECK_MSG(GuardLines() == 0, "and a cleared log is silent again");
+}
+
 // The sweep at the end of unloadLevel: an entity that holds a collider or a rigid body when a level has been unloaded is removed, and the log says
 // which. What held one before the layer was attached (the engine's own, a rig's) is not the layer's, and an entity with no body is not touched.
 void AStrayColliderIsRemovedWhenALevelIsUnloadedAndSaidSo() {
@@ -829,6 +851,7 @@ void runTests() {
     AfterThreeRetriesTheKnightsStandWhereAFreshLoadsDo(kStallLevelB);
     AKnightFreeLevelPlaysTheSameAfterThreeRetries();
     AnEarlyPutOutOfTheTorchLeavesNothingOfTheLevelBehind();
+    AnOverflowedLogIsNotASilence();
     AStrayColliderIsRemovedWhenALevelIsUnloadedAndSaidSo();
 }
 

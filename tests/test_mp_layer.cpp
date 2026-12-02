@@ -14067,6 +14067,9 @@ void ALitTorchLeavesAGhostWhereItsWallStood() {
     layer.OnDetach(registry);
 }
 
+// Defined with the effects' cases further down; the early put-out below looks at what the torch's latch added.
+std::vector<MagicPortalsLayer::EffectReport> EffectsOf(const MagicPortalsLayer& layer, const std::string& entity);
+
 // LIGHTWALL-1 on the layer (planning step 287): 4-29's torch is lit and its signal is shot INSIDE the wall's 1500 ms, which ALitTorchLeavesAGhostWhereItsWallStood
 // does not do (it waits for the wall to go). The wall is put back as ONE body - the standing one is taken down and a new one built, so the way back is the one
 // the late case has - the ghost goes on the tick it does, the wall is never counted gone (no quake, no dust, no sound of one), and a lighting after it takes the
@@ -14102,6 +14105,7 @@ void AnEarlyPutOutOfTheTorchPutsOneWallBack() {
     tickWith(layer, registry, kRest, {}, {});
     ++sinceTap;
     CHECK_MSG(layer.LightWallGhost().drawn && layer.SimLevel()->torch.signal.present, "the ghost stands where the wall is going, and the signal circles");
+    const MagicPortalsLayer::LightWallGhostReport ghostBefore = layer.LightWallGhost(); // where the wall stands and at what depth: the ghost never leaves it
     while (sinceTap < 27) {
         tickWith(layer, registry, kRest, {}, {});
         ++sinceTap;
@@ -14124,6 +14128,34 @@ void AnEarlyPutOutOfTheTorchPutsOneWallBack() {
     CHECK_MSG(SpriteOf(registry, "Magic Portals Sprite", "breakable_wall_sand.png") == entt::null,
               "its own picture is taken as a rebuilt wall's is: the first body is gone, and the effect stands in for it");
 
+    // THE PICTURE THAT STANDS IN FOR IT. The wall is solid on this tick and its own picture went with the first body, so what is drawn is the effect the torch's latch
+    // adds where the wall stood: addLightWall's light_wall_create, and the new light_wall at the ghost's point and depth, alpha 0 and rising over a second. Were the
+    // latch not to add it on this path the wall would be a solid, invisible one - the reported symptom - and every count above would still pass. A frame adds
+    // effects (OnUpdate), a tick only queues them.
+    const auto alphaOf = [](const std::vector<MagicPortalsLayer::EffectReport>& found) { return found.empty() ? -1.0 : found[0].alpha; };
+    layer.OnUpdate(registry, MagicPortalsLayer::kTick);
+    const std::vector<MagicPortalsLayer::EffectReport> standing = EffectsOf(layer, "light_wall.ent");
+    CHECK_MSG(standing.size() == 1 && standing[0].drawn && glm::length(standing[0].atPx - ghostBefore.atPx) < 1e-6 &&
+                  std::fabs(standing[0].zUnits - ghostBefore.lookZ) < 1e-9 && standing[0].alpha > 0.0 && standing[0].alpha < 0.1,
+              "the rebuilt wall's picture is there on the first frame, at the ghost's point and depth, one frame into its fade: " + std::to_string(standing.size()) +
+                  " of them, alpha " + std::to_string(alphaOf(standing)));
+    CHECK_MSG(EffectsOf(layer, "light_wall_create.ent").size() == 1, "and its smoke with it");
+    if (standing.size() == 1) {
+        for (int frame = 0; frame < 10; ++frame) {
+            tickWith(layer, registry, kRest, {}, {});
+            layer.OnUpdate(registry, MagicPortalsLayer::kTick);
+        }
+        const std::vector<MagicPortalsLayer::EffectReport> rising = EffectsOf(layer, "light_wall.ent");
+        CHECK_MSG(rising.size() == 1 && rising[0].alpha > standing[0].alpha && rising[0].alpha < 1.0,
+                  "it fades in over the frames that follow: alpha " + std::to_string(alphaOf(rising)) + " from " + std::to_string(standing[0].alpha));
+        for (int frame = 0; frame < 60; ++frame) {
+            tickWith(layer, registry, kRest, {}, {});
+            layer.OnUpdate(registry, MagicPortalsLayer::kTick);
+        }
+        const std::vector<MagicPortalsLayer::EffectReport> whole = EffectsOf(layer, "light_wall.ent");
+        CHECK_MSG(whole.size() == 1 && std::fabs(whole[0].alpha - 1.0) < 1e-9, "and is whole a second on: alpha " + std::to_string(alphaOf(whole)));
+    }
+
     // Settled, still one body and still never gone; then a lighting takes it for good.
     for (int tick = 0; tick < 200; ++tick) tickWith(layer, registry, kRest, {}, {});
     CHECK_MSG(Tagged(registry, wallName.c_str()) == 1 && layer.SimLevel()->torch.wallsGone == 0, "200 ticks on: one body, and the wall has not gone");
@@ -14139,6 +14171,8 @@ void AnEarlyPutOutOfTheTorchPutsOneWallBack() {
     for (int tick = 0; tick < 130; ++tick) tickWith(layer, registry, kRest, {}, {});
     CHECK_MSG(layer.SimLevel()->torch.wall.gone && layer.SimLevel()->torch.wallsGone == 1, "the second lighting takes the wall away");
     CHECK_MSG(Tagged(registry, wallName.c_str()) == 0, "and not a body of it is left, not even the first: " + std::to_string(Tagged(registry, wallName.c_str())));
+    layer.OnUpdate(registry, MagicPortalsLayer::kTick);
+    CHECK_MSG(EffectsOf(layer, "light_wall.ent").empty(), "and the picture that stood in for the wall goes with it");
 
     // And the level after this one holds nothing of it, and no guard had a word to say through all of it.
     press(layer, registry, MagicPortalsLayer::kSkip);
@@ -14148,7 +14182,8 @@ void AnEarlyPutOutOfTheTorchPutsOneWallBack() {
     const bool sameName = layer.SimLevel() != nullptr && layer.SimLevel()->torch.wall.present && layer.SimLevel()->torch.wall.name == wallName;
     CHECK_MSG(Tagged(registry, wallName.c_str()) == (sameName ? 1 : 0),
               "the next level holds no body of this one's wall, only its own: " + std::to_string(Tagged(registry, wallName.c_str())));
-    std::size_t guards = 0;
+    // The log is a ring of 2048 entries that drops the oldest (core/Log.cpp): a silence read from one that has dropped any proves nothing, so each dropped entry counts.
+    std::size_t guards = Supersonic::Log::DroppedCount();
     for (const Supersonic::Log::Entry& entry : Supersonic::Log::Snapshot()) {
         if (entry.category == "Magic Portals" &&
             (entry.message.find("left behind by the level") != std::string::npos || entry.message.find("Demolish::Restore") != std::string::npos ||

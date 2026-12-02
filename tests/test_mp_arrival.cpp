@@ -57,6 +57,8 @@ constexpr int kTicksAfter = 240;
 constexpr double kMostLoweredPx = 9.0 + 0.5;
 // What the world's float metres lose on the way from pixels and back.
 constexpr double kRoundingPx = 1e-3;
+// "At the exit itself" in the cases of step 288 and its review: to the hundredth of a unit, as the cases of step 229 above say it.
+constexpr double kExactPx = 0.01;
 
 struct Run {
     Game::Data data;
@@ -313,6 +315,27 @@ bool InsideAHull(Run& run, entt::entity body, const glm::dvec2& at) {
     return false;
 }
 
+// The half length of `body`'s capsule axis in pixels (the player's is 9). Step 229's lowering is triggered by the TOP end of that axis being inside a hull over him.
+double HalfAxisPx(Run& run, entt::entity body) {
+    const auto* capsule = run.registry.try_get<Supersonic::CapsuleColliderComponent>(body);
+    if (capsule == nullptr) return 0.0;
+    return std::max(static_cast<double>(capsule->height) * 0.5 - static_cast<double>(capsule->radius), 0.0) * Units::kPixelsPerMetre;
+}
+
+// Whether the straight line from `from` to `to` passes through a static or kinematic solid (a hull or a box) that does NOT hold `from`: what stands between an exit
+// and the place he is put at, in the search's own terms. The line is sampled every quarter of a unit, fine against the thinnest door (30 units).
+bool LineCrossesASolid(Run& run, entt::entity body, const glm::dvec2& from, const glm::dvec2& to) {
+    for (const Impacts::Shape& solid : StaticSolids(run, body, false)) {
+        if (solid.core.size() < 3 || PolygonHolds(solid.core, from)) continue;
+        const double length = glm::length(to - from);
+        const int samples = static_cast<int>(std::ceil(length / 0.25));
+        for (int i = 1; i <= samples; ++i) {
+            if (PolygonHolds(solid.core, from + (to - from) * (static_cast<double>(i) / samples))) return true;
+        }
+    }
+    return false;
+}
+
 // What the capsule of `body` is, where it is now: its centre, whether that is inside a hull, and the least gap to any static solid (negative: overlapping).
 struct Survey {
     glm::dvec2 centre{0.0};
@@ -380,9 +403,10 @@ void AwaitArrival(Run& run, Fate& fate, int mostTicks) {
     for (int tick = 0; tick < mostTicks && !fate.went; ++tick) TickNoting(run, fate);
 }
 
-// The player, settled at his spawn, is taken through a pair whose far end is opened at `exit` (as Arrive does), and followed.
+// The player, settled at his spawn, is taken through a pair whose far end is opened at `exit` (as Arrive does), and followed. `settle` false stops at the tick he
+// arrives (what a case that asks only where he is put needs; the rest of Fate is then not filled).
 Fate Come(const std::string& levelName, const glm::dvec2& exit, bool withoutCrates,
-          const std::function<void(Game::Data&)>& adjust = {}) {
+          const std::function<void(Game::Data&)>& adjust = {}, bool settle = true) {
     Fate fate;
     Run run;
     if (!Begin(levelName, run, adjust)) return fate;
@@ -392,7 +416,7 @@ Fate Come(const std::string& levelName, const glm::dvec2& exit, bool withoutCrat
     CHECK_MSG(run.level.portals.TryPlace(exit), levelName + ": the exit portal opens at " + Px(exit));
     CHECK_MSG(run.level.portals.TryPlace(PlayerPx(run)), levelName + ": the portal on the player opens");
     AwaitArrival(run, fate, 120);
-    if (fate.went) Settle(run, fate);
+    if (fate.went && settle) Settle(run, fate);
     return fate;
 }
 
@@ -522,6 +546,8 @@ void The2_27GridOverTheTopBlock() {
     Run probe;
     if (!Begin("level26a", probe)) return;
     RemoveCrates(probe);
+    const double halfAxis = HalfAxisPx(probe, probe.level.player);
+    CHECK_MSG(std::fabs(halfAxis - (kMostLoweredPx - 0.5)) < kRoundingPx, "the player's axis is 9 units half long: " + std::to_string(halfAxis));
     for (double y = -6.0; y <= 32.0; y += 4.0) {
         for (double x = 104.0; x <= 184.0; x += 8.0) {
             const std::string at = "2-27 exit " + Px(glm::dvec2(x, y)) + ": ";
@@ -533,8 +559,18 @@ void The2_27GridOverTheTopBlock() {
             if (InsideAHull(probe, probe.level.player, fate.exitPx)) {
                 CheckCameOutClear(fate, at);
             } else {
-                // Nothing here is the guard's: he is put at the exit itself (to the hundredth of a unit), or lowered under a platform as step 229 does.
-                CHECK_MSG(glm::length(fate.arrival - fate.exitPx) < 0.01 + kMostLoweredPx, at + "put down at the exit or lowered, at " + Px(fate.arrival));
+                // Nothing here is the guard's, and only step 229's lowering may move him: straight down, by at most his half axis and the margin, where the TOP of
+                // his axis is inside a hull over him (its own trigger). Everywhere else he is put at the exit itself, to the hundredth of a unit, so a sideways
+                // or an upward move by the search (up to 9.5 units used to pass here) would fail.
+                const bool axisInAHull = InsideAHull(probe, probe.level.player, glm::dvec2(fate.exitPx.x, fate.exitPx.y - halfAxis));
+                const double lowered = fate.arrival.y - fate.exitPx.y;
+                CHECK_MSG(std::fabs(fate.arrival.x - fate.exitPx.x) < kExactPx, at + "never moved sideways: put down at " + Px(fate.arrival) + " from " + Px(fate.exitPx));
+                if (axisInAHull) {
+                    CHECK_MSG(lowered >= -kExactPx && lowered <= kMostLoweredPx + kRoundingPx,
+                              at + "the top of his axis is in a hull: put down at the exit or lowered under it, by " + std::to_string(lowered) + " units");
+                } else {
+                    CHECK_MSG(std::fabs(lowered) < kExactPx, at + "the top of his axis is in no hull: put down at the exit itself, not lowered by " + std::to_string(lowered) + " units");
+                }
             }
         }
     }
@@ -552,24 +588,24 @@ void AnArrivalWithTheCentreOutsideEveryHullIsLeftWhereItIs() {
               "2-27 exit (176, 8.5): put down at the exit itself, at " + Px(fate.arrival) + " from " + Px(fate.exitPx));
 }
 
-// A body the solver moves lies beside the nearest clear place. 2-19 (level18): block00_ent_824 (x 128 to 192, y 286 to 350) has a rolling stone (radius 30, about
+// A body the solver moves lies beside the nearest clear place. 1-19 (level18): block00_ent_824 (x 128 to 192, y 286 to 350) has a rolling stone (radius 30, about
 // (226.5, 287.8)) on its right. An exit at (171.2, 313.6) in the block has its nearest place clear of every STATIC solid just right of the block, 10 units from its
 // face and inside the stone's reach; the next step pressed him into the block against the stone and he rested at (190.9, 301.5) with his centre inside the hull, for
 // good (found by the sweep of every level's hulls that went with this step). The search treats the stone as a solid too, and he comes out clear of it as well.
 void AnArrivalBesideARollingStoneIsNotPressedIntoTheBlock() {
     Run probe;
     if (!Begin("level18", probe)) return;
-    CHECK_MSG(InsideAHull(probe, probe.level.player, glm::dvec2(171.2, 313.6)), "2-19: (171.2, 313.6) is inside a hull, block00_ent_824");
+    CHECK_MSG(InsideAHull(probe, probe.level.player, glm::dvec2(171.2, 313.6)), "1-19: (171.2, 313.6) is inside a hull, block00_ent_824");
     const Fate fate = Come("level18", glm::dvec2(171.2, 313.6), false);
     if (!fate.began) return;
-    CHECK_MSG(fate.went, "2-19 exit (171.2, 313.6): he went through the pair");
+    CHECK_MSG(fate.went, "1-19 exit (171.2, 313.6): he went through the pair");
     if (!fate.went) return;
     CHECK_MSG(!fate.atArrival.centreInHull && fate.atArrival.leastGapPx >= kClearPx,
-              "2-19 exit (171.2, 313.6): clear of every static solid where he is put down, at " + Px(fate.arrival));
-    CHECK_MSG(fate.alive, "2-19 exit (171.2, 313.6): he is alive after " + std::to_string(kSettleTicks) + " ticks");
+              "1-19 exit (171.2, 313.6): clear of every static solid where he is put down, at " + Px(fate.arrival));
+    CHECK_MSG(fate.alive, "1-19 exit (171.2, 313.6): he is alive after " + std::to_string(kSettleTicks) + " ticks");
     if (!fate.alive) return;
     CHECK_MSG(!fate.atRest.centreInHull && fate.atRest.leastGapPx > -kRestOverlapPx,
-              "2-19 exit (171.2, 313.6): the stone does not press him into the block; at rest at " + Px(fate.rest) + " (least gap " +
+              "1-19 exit (171.2, 313.6): the stone does not press him into the block; at rest at " + Px(fate.rest) + " (least gap " +
                   std::to_string(fate.atRest.leastGapPx) + ", centre in a hull " + std::to_string(fate.atRest.centreInHull) + ")");
 }
 
@@ -627,6 +663,195 @@ void AKnightPutDownInsideAPlatformIsPutOnItsTop() {
     const Survey rest = Look(run, knight);
     CHECK_MSG(!rest.centreInHull && rest.leastGapPx > -kRestOverlapPx,
               "3-21: the knight is nowhere inside a solid " + std::to_string(kSettleTicks) + " ticks on, its centre at " + Px(rest.centre));
+}
+
+// ---- what the review of step 288 asked to be held ----------------------------------------------------------------------------------------------
+
+// The rules with the search's limit set to `px`: 0 is the guard switched off.
+std::function<void(Game::Data&)> WithLimit(double px) {
+    return [px](Game::Data& data) { data.portals.arrival.searchLimitPx = px; };
+}
+
+// WHICH SIDE OF A DOOR. The search has no line of sight: it takes the nearest clear place by distance, so an exit in the floor a door stands on, or in the block
+// it hangs from, is put on whichever side of the door is nearer - which can be the far one. Both cases are at the door's foot or head, where the side is decided by
+// which face is nearer, and nothing shows that a shot can open a portal at either point; so the behaviour is pinned as what it is, and a rule that keeps him on the
+// exit's side (the planning record's step 288, LEFT FOR THE OWNER 8) is a deliberate change, which moves these two.
+void AnArrivalInTheFloorUnderADoorOrTheBlockItHangsFromIsPutOnTheNearerSideOfIt() {
+    const struct {
+        const char* level;
+        const char* label;
+        glm::dvec2 exit;
+        glm::dvec2 put;   // where this suite's own run put him, pinned to a unit
+        double faceX;     // the door's face he is put beyond
+        bool putOnRight;
+    } cases[] = {
+        {"level14b", "3-15's door_locked_ent_1689 (x 849 to 879), exit in the floor at its foot", {861.0, 231.0}, {839.33, 200.57}, 849.0, false},
+        {"level20b", "3-21's door_locked_ent_1343 (x 625 to 655), exit in the block above it", {645.0, 4.0}, {665.00, 35.93}, 655.0, true},
+    };
+    for (const auto& c : cases) {
+        Run probe;
+        if (!Begin(c.level, probe)) return;
+        const std::string at = std::string(c.label) + ": ";
+        CHECK_MSG(InsideAHull(probe, probe.level.player, c.exit), at + Px(c.exit) + " is inside a hull (the case is what it says)");
+        const Fate fate = Come(c.level, c.exit, false, {}, false);
+        if (!fate.began) return;
+        CHECK_MSG(fate.went, at + "he went through the pair");
+        if (!fate.went) continue;
+        CHECK_MSG(InsideAHull(probe, probe.level.player, fate.exitPx), at + "and the exit as the traversal tick had it, " + Px(fate.exitPx) + ", is inside it too");
+        CHECK_MSG(!fate.atArrival.centreInHull && fate.atArrival.leastGapPx >= kClearPx, at + "he is put down clear of every static solid, at " + Px(fate.arrival));
+        CHECK_MSG(LineCrossesASolid(probe, probe.level.player, fate.exitPx, fate.arrival),
+                  at + "from the exit to where he is put, " + Px(fate.exitPx) + " to " + Px(fate.arrival) + ", the line crosses a solid that does not hold the exit (the door)");
+        CHECK_MSG(c.putOnRight ? fate.arrival.x > c.faceX : fate.arrival.x < c.faceX,
+                  at + "he is put beyond the door's " + (c.putOnRight ? "right" : "left") + " face, x " + std::to_string(c.faceX) + ", at " + Px(fate.arrival));
+        CHECK_MSG(glm::length(fate.arrival - c.put) < 1.0, at + "put at " + Px(fate.arrival) + ", where the first run measured " + Px(c.put));
+    }
+}
+
+// THE OUT-OF-LEVEL CASE, which the limit of 96 admits. 2-01 (level0a): bridge01_no_emissive_ent_815 (x -128 to 128, y 164 to 228) overhangs the left boundary wall's
+// own collider (collision_128x768_ent_646, x -128 to 0), so an exit in the part of the bridge that is inside the wall has no clear place until the wall's far side,
+// 93 units off for an exit at x -44.8. The shipped limit (96) puts him there, outside the level; a limit just over what the deepest hull needs (50.6, so 51) leaves him
+// where the exit says. Nothing shows that a shot can open a portal inside a boundary wall; pinned so that a rule against it - a boundary box, or the lower limit -
+// is a deliberate change (the planning record's LEFT FOR THE OWNER 9).
+constexpr double kLeftWallOuterFacePx = -128.0; // collision_128x768_ent_646 in out/levels/level0a.tscn spans x -128 to 0
+constexpr double kLimitJustOverTheDeepestHullPx = 51.0; // transit.json's derivation: 32 + 9 + 9.1 + 0.5 = 50.6
+void AnArrivalInTheLevelsOwnBoundaryWallIsPutOutsideTheLevelWhereTheLimitAllows() {
+    const glm::dvec2 exit(-44.8, 200.0);
+    Run probe;
+    if (!Begin("level0a", probe)) return;
+    CHECK_MSG(InsideAHull(probe, probe.level.player, exit), "2-01: (-44.8, 200) is inside a hull, the bridge");
+    const Fate shipped = Come("level0a", exit, false, {}, false);
+    if (!shipped.began) return;
+    CHECK_MSG(shipped.went, "2-01 exit (-44.8, 200): he went through the pair");
+    if (shipped.went) {
+        std::printf("  test_mp_arrival: 2-01 exit %s is put at %s, %.1f units off, past the left wall's outer face (x %.0f)\n", Px(shipped.exitPx).c_str(), Px(shipped.arrival).c_str(),
+                    glm::length(shipped.arrival - shipped.exitPx), kLeftWallOuterFacePx);
+        CHECK_MSG(shipped.arrival.x < kLeftWallOuterFacePx && !shipped.atArrival.centreInHull && shipped.atArrival.leastGapPx >= kClearPx,
+                  "2-01 exit (-44.8, 200), the shipped limit: he is put clear, but on the far side of the left wall, outside the level: " + Px(shipped.arrival));
+    }
+    const Fate lower = Come("level0a", exit, false, WithLimit(kLimitJustOverTheDeepestHullPx), false);
+    CHECK_MSG(lower.went, "2-01 exit (-44.8, 200), a limit of 51: he went through the pair");
+    if (lower.went) {
+        CHECK_MSG(glm::length(lower.arrival - lower.exitPx) < kExactPx,
+                  "2-01 exit (-44.8, 200), a limit of 51: no clear place within it, so he is put at the exit itself: " + Px(lower.arrival) + " from " + Px(lower.exitPx));
+    }
+}
+
+// A BODY THAT IS NOT A CAPSULE IS LEFT ALONE. 3-15's small crate (level14b), teleportable, arrives in the floor under the door (the exit of the case above): it is put
+// exactly where the exit says, inside the hull, where the player in the same place is moved 26 units. (A crate in a wall is not made safe by this: the planning record
+// lists it as not covered; this pins that the guard does not touch it.)
+void ACrateThatArrivesInsideABlockIsLeftWhereTheExitIs() {
+    Run run;
+    if (!Begin("level14b", run)) return;
+    for (int tick = 0; tick < 40; ++tick) Tick(run);
+    const auto found = run.level.built.entities.find("crate_small_no_emissive_1687");
+    CHECK_MSG(found != run.level.built.entities.end() && run.registry.valid(found->second), "3-15's small crate is there");
+    if (found == run.level.built.entities.end() || !run.registry.valid(found->second)) return;
+    const entt::entity crate = found->second;
+    const auto cratePx = [&] { return Units::ToPixels(run.registry.get<TransformComponent>(crate).position); };
+    CHECK_MSG(run.registry.try_get<Supersonic::CapsuleColliderComponent>(crate) == nullptr, "the crate is not a capsule");
+    const glm::dvec2 exit(861.0, 231.0);
+    CHECK_MSG(InsideAHull(run, crate, exit), "3-15: (861, 231) is inside a hull, the floor under the door, for the crate");
+    CHECK_MSG(run.level.portals.TryPlace(exit), "3-15: the exit portal opens");
+    CHECK_MSG(run.level.portals.TryPlace(cratePx()), "3-15: the portal on the crate opens");
+    glm::dvec2 arrival(0.0);
+    for (int tick = 0; tick < 200 && run.level.portals.traversals == 0; ++tick) {
+        Tick(run);
+        if (run.level.portals.traversals != 0) arrival = cratePx();
+    }
+    CHECK_MSG(run.level.portals.traversals >= 1, "3-15: the crate went through the pair");
+    if (run.level.portals.traversals == 0 || run.level.portals.transits.empty()) return;
+    const glm::dvec2 exitPx = run.level.portals.transits.front().exitPx;
+    CHECK_MSG(glm::length(arrival - exitPx) < kExactPx, "3-15: the crate is put at the exit itself, inside the hull: " + Px(arrival) + " from " + Px(exitPx));
+}
+
+// THE SWEEP, REDUCED: what the step's one-off sweep over all 972 hulls of the 128 levels showed (1,186 of 2,402 arrivals ended in a solid with the guard off, none with
+// it), in a form the suite can run again. Twelve levels, among them the reported cases and the doors (2-27, 4-26, 1-19, 3-15, 3-21, 2-01) and 4-29's torch wall; in each, three
+// points in every hull (see below); the player taken through to each from his spawn. Only the tick he arrives is judged (the 150-tick follow of the one-off sweep is the
+// stone case's and the cases above's): every arrival whose exit is inside a hull is put with his centre in none and his capsule 0.5 units clear of every static solid.
+// The CONTROL is some of the same exits with the guard off (limit 0), which must leave every one of them inside, or the sweep could not see what it guards.
+constexpr const char* kSweepLevels[] = {"level26a", "level25c", "level18", "level14b", "level20b", "level0a", "level19", "level20", "level12", "level28c", "level30", "level15b"};
+constexpr std::size_t kControlPerLevel = 4;
+constexpr int kSweepAtLeast = 250; // arrivals that came out of an exit inside a hull (the run measured 304): fewer says the sweep has gone quiet
+
+struct Reach {
+    bool placed = false;
+    bool went = false;
+    bool exitInHull = false;
+    glm::dvec2 exitPx{0.0};
+    glm::dvec2 arrival{0.0};
+    Survey atArrival;
+};
+
+Reach ReachFrom(const std::string& levelName, const glm::dvec2& exit, const std::function<void(Game::Data&)>& adjust) {
+    Reach out;
+    Run run;
+    if (!Begin(levelName, run, adjust)) return out;
+    for (int tick = 0; tick < 40; ++tick) Tick(run);
+    out.placed = run.level.portals.TryPlace(exit) && run.level.portals.TryPlace(PlayerPx(run));
+    for (int tick = 0; out.placed && tick < 120 && !out.went; ++tick) {
+        Tick(run);
+        if (run.level.portals.traversals == 0) continue;
+        out.went = true;
+        out.arrival = PlayerPx(run);
+        out.atArrival = Look(run, run.level.player);
+        if (!run.level.portals.transits.empty()) out.exitPx = run.level.portals.transits.front().exitPx;
+        out.exitInHull = InsideAHull(run, run.level.player, out.exitPx);
+    }
+    return out;
+}
+
+void ASweepOfTheHullsOfSomeLevelsLeavesNoArrivalInsideOne() {
+    int tried = 0;
+    int refused = 0;
+    int inHull = 0;
+    int controlInHull = 0;
+    int controlWedged = 0;
+    for (const char* level : kSweepLevels) {
+        std::vector<glm::dvec2> exits;
+        {
+            Run probe;
+            if (!Begin(level, probe)) return;
+            // Three points in every hull, as the one-off sweep took them: the mean of its vertices and the halfway points from it to two of them (a convex outline holds
+            // all three).
+            for (const Impacts::Shape& hull : StaticSolids(probe, probe.level.player, true)) {
+                if (hull.core.size() < 3) continue;
+                glm::dvec2 mean(0.0);
+                for (const glm::dvec2& corner : hull.core) mean += corner;
+                mean /= static_cast<double>(hull.core.size());
+                exits.push_back(mean);
+                exits.push_back((mean + hull.core.front()) * 0.5);
+                exits.push_back((mean + hull.core[hull.core.size() / 2]) * 0.5);
+            }
+        }
+        std::size_t controls = 0;
+        for (std::size_t i = 0; i < exits.size(); ++i) {
+            const std::string at = std::string(level) + " exit " + Px(exits[i]) + ": ";
+            ++tried;
+            const Reach reach = ReachFrom(level, exits[i], {});
+            if (!reach.placed) {
+                ++refused;
+                continue;
+            }
+            if (!reach.went || !reach.exitInHull) continue;
+            ++inHull;
+            CHECK_MSG(!reach.atArrival.centreInHull && reach.atArrival.leastGapPx >= kClearPx,
+                      at + "he is put down clear of every static solid, not left inside: at " + Px(reach.arrival) + " (centre in a hull " +
+                          std::to_string(reach.atArrival.centreInHull) + ", least gap " + std::to_string(reach.atArrival.leastGapPx) + ") from the exit " + Px(reach.exitPx));
+            if (controls < kControlPerLevel) {
+                ++controls;
+                const Reach off = ReachFrom(level, exits[i], WithLimit(0.0));
+                if (off.went && off.exitInHull) {
+                    ++controlInHull;
+                    if (off.atArrival.centreInHull || off.atArrival.leastGapPx < kClearPx) ++controlWedged;
+                }
+            }
+        }
+    }
+    std::printf("  test_mp_arrival: the sweep tried %d exits (%d refused), %d arrivals out of a hull; the control with the guard off left %d of %d inside\n", tried, refused,
+                inHull, controlWedged, controlInHull);
+    CHECK_MSG(inHull >= kSweepAtLeast, "the sweep saw " + std::to_string(inHull) + " arrivals out of an exit inside a hull, at least " + std::to_string(kSweepAtLeast) + " wanted");
+    CHECK_MSG(controlInHull > 0 && controlWedged == controlInHull,
+              "with the guard off every one of the control's arrivals is left inside a solid: " + std::to_string(controlWedged) + " of " + std::to_string(controlInHull));
 }
 
 // The numbers are data (game/data/transit.json `arrival_clearance`), read strictly: the shipped ones are pinned, and a file that leaves one out, gives one
@@ -691,6 +916,10 @@ void runTests() {
     AnArrivalBesideARollingStoneIsNotPressedIntoTheBlock();
     TheSearchIsBoundedAndDeterministic();
     AKnightPutDownInsideAPlatformIsPutOnItsTop();
+    AnArrivalInTheFloorUnderADoorOrTheBlockItHangsFromIsPutOnTheNearerSideOfIt();
+    AnArrivalInTheLevelsOwnBoundaryWallIsPutOutsideTheLevelWhereTheLimitAllows();
+    ACrateThatArrivesInsideABlockIsLeftWhereTheExitIs();
+    ASweepOfTheHullsOfSomeLevelsLeavesNoArrivalInsideOne();
     TheSearchNumbersAreDataReadStrictly();
 }
 

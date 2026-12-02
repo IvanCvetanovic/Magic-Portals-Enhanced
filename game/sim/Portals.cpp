@@ -157,7 +157,7 @@ glm::dvec2 PutClearOfBlock(entt::registry& registry, entt::entity body, const gl
     // What he could be set against within the search, as the engine's own broad phase names it, as far as any part of his capsule can reach. The ones he does not
     // collide with (layers) and triggers (ShapeOf) are left out. The order the registry holds them in does not matter: a place is clear of all of them or it is not.
     // A body the solver moves (a crate, a stone, a knight) is never what he is INSIDE of for this purpose, but it is where he must not be put: put down touching
-    // one, the next step pressed him into the block beside him (the sweep's 2-19, where a rolling stone did it).
+    // one, the next step pressed him into the block beside him (the sweep's 1-19, where a rolling stone did it).
     std::vector<entt::entity> candidates;
     Supersonic::PhysicsSystem::OverlapSphere(
         registry, Units::ToWorld(atPx.x, atPx.y),

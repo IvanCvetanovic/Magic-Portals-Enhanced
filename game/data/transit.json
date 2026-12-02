@@ -95,8 +95,13 @@
       "The way out of the nearest face of the deepest hull is at most 32 (the deepest centre in any of the 972 CollisionPolygon2D of out/levels is 32 units from the nearest face:",
       "the bridge01 beams are 64 thick, read from every level on 2026-12-02) + 9 (his axis's half length) + 9.1 (his radius) + 0.5 (the margin kAxisClearancePx) = 50.6; the reported cases, as the suite",
       "tests/test_mp_arrival.cpp measures them, move him 18 (2-27's direct exit, beside the block under the ceiling), 23, 30 and 29 (its three shots) and 30 (4-26, straight up).",
-      "96 is the 50.6 rounded up to take a second solid in the way (a sweep of every level's hulls found a move of 93 at the most), and no further: the longer the",
-      "search the likelier the nearest clear place is across a thin wall. A traveller with no clear place within it is put at the exit itself, as before."
+      "96 is the 50.6 rounded up to take a second solid in the way, and no further: the longer the search the likelier the nearest clear place is across a thin wall.",
+      "A traveller with no clear place within it is put at the exit itself, as before. THE COST OF 96, which the first version of this note did not say: a sweep of every",
+      "level's hulls found moves of up to 93 (about 2 percent of the points tried needed more than 50.6, by a review's own re-implementation of the search, not measured",
+      "by the suite), and the longest, 93, is 2-01's (level0a), where a bridge hull overhangs the left boundary wall's own collider (x -128 to 0): the nearest clear place is",
+      "on the wall's FAR side, outside the level (x -137.8), and the limit of 96 is just what admits it. Nothing shows that a shot can open a portal there. A limit of 51",
+      "would leave such an exit where it says, which is the old wedge. The search has no line of sight either: the nearest clear place can be across a door (3-15 and 3-21",
+      "are pinned in tests/test_mp_arrival.cpp). Which failure to prefer is the owner's (planning step 288, LEFT FOR THE OWNER 8 and 9)."
     ],
     "directions": 32,
     "_directions_note": "Every 11.25 degrees, from straight up and clockwise (up, right, down and left are among them), so a tie between equally near places goes to the first in that order, whatever order the registry holds the solids in."

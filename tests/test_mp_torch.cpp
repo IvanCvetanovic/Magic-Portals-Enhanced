@@ -126,8 +126,10 @@ std::size_t WallHulls(Run& run) {
 }
 
 // What the guards behind the fix say when they act: Demolish::Restore's, LevelBuilder's and the layer's sweep. The fix leaves them nothing to say.
+// The log is a ring of 2048 entries that drops the oldest (core/Log.cpp): a silence read from one that has dropped entries proves nothing, so each dropped entry
+// counts as a line here and the guards' silence is never read off an overflowed log.
 std::size_t GuardLines() {
-    std::size_t lines = 0;
+    std::size_t lines = Supersonic::Log::DroppedCount();
     for (const Supersonic::Log::Entry& entry : Supersonic::Log::Snapshot()) {
         if (entry.category != "Magic Portals") continue;
         if (entry.message.find("Demolish::Restore") != std::string::npos || entry.message.find("LevelBuilder:") != std::string::npos ||
