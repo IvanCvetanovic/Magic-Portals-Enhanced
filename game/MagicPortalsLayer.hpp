@@ -2597,6 +2597,9 @@ private:
     std::set<std::string> m_takenKeys;
     Game::Level m_level;
     bool m_loaded{false};
+    // Every entity that held a collider or a rigid body when this layer was attached, sorted: the engine's own (a `--scene` a developer asked
+    // for), a rig's. They were not made by a level, so the sweep at the end of unloadLevel leaves them alone (planning step 287, LIGHTWALL-1).
+    std::vector<entt::entity> m_bodiesBeforeAttach;
     std::string m_loadError;
     // Set where "Could not start" is logged, and never cleared (StartFailed).
     bool m_startFailed{false};

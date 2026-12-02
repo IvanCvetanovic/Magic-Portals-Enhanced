@@ -2,6 +2,7 @@
 
 #include "core/Components.hpp"
 #include "core/Json.hpp"
+#include "core/Log.hpp"
 #include "sim/Prism.hpp"
 #include "sim/Units.hpp"
 
@@ -191,6 +192,16 @@ bool BuildNode(const Tscn::Scene& scene, const Tscn::Node& node, entt::registry&
         surface.friction = material.friction;
         surface.restitution = material.restitution;
         ++out.statics;
+    }
+    // A node built twice into one Built must not leave the first body with no handle: it would be solid, invisible and in nothing the layer
+    // unloads (planning step 287, LIGHTWALL-1, where the torch's wall was rebuilt over its standing self). A handle that is no longer valid is the
+    // ordinary rebuild of a body taken away (Break leaves its stale handle here) and is overwritten without a word; one that is still valid is
+    // destroyed, and said so, because the caller was meant to take it down first.
+    if (const auto previous = out.entities.find(node.name); previous != out.entities.end() && previous->second != entity &&
+        registry.valid(previous->second)) {
+        SUPERSONIC_LOG_WARN("Magic Portals") << "LevelBuilder: " << node.name
+                                             << " was built again while its first body still stood; the first is destroyed" << std::endl;
+        registry.destroy(previous->second);
     }
     out.entities[node.name] = entity;
     built = true;

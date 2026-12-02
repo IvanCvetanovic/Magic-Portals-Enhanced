@@ -189,8 +189,11 @@ struct State {
     // caller's Forget, or entt::null when there was none standing.
     entt::entity Break(entt::registry& registry, const std::string& name, const std::string& by);
     // And the way back (the torch's signal, shot): the wall stands again with the
-    // body the builder made for it.
-    void Restore(const std::string& name, entt::entity body);
+    // body the builder made for it. A body the wall still holds when this is
+    // called is destroyed first, with a warning in the log: the caller takes the
+    // old one down (Break) before it builds the new, so that a standing wall is
+    // never left with no handle to it (planning step 287, LIGHTWALL-1).
+    void Restore(entt::registry& registry, const std::string& name, entt::entity body);
 
     // A blast's grab (explode #111-122): `destroy` set on each breakable standing
     // whose body is `body` and which the blast breaks. Returns whether one was.

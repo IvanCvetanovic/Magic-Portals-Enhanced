@@ -975,14 +975,26 @@ void AfterStep(const Data& data, entt::registry& registry, Level& level, const S
         // And the way back: a shot signal rebuilds the wall where it stood. This
         // is the only thing in the port that adds a level's own body mid-run, and
         // it is why AfterStep takes the Data at all.
+        //
+        // THE WALL MAY STILL BE STANDING (LIGHTWALL-1). A signal shot inside the
+        // wall's 1500 ms never saw it go: Torch has called the removal off, so the
+        // body is whole, and building a second one over it left the first with no
+        // handle in Built or in Demolish - an invisible, solid hull that unloadLevel
+        // never found and that stayed in every level the app opened afterwards. The
+        // original ends with ONE wall too (addLightWall adds the new one and its old
+        // one deletes itself), so the old body is taken down first, as the removal
+        // would have taken it, and the way back is then the same rebuild whether the
+        // wall had gone or not. Break is a no-op for a wall that has gone.
         if (turn.putWallBack) {
+            const entt::entity standing = level.demolish.Break(registry, level.torch.wall.name, "the torch put out");
+            if (standing != entt::null) Forget(level, standing);
             LevelBuilder::Options options;
             options.prismDirectory = data.prisms;
             options.roles = &data.roles;
             std::string built;
             const entt::entity wall =
                 LevelBuilder::BuildEntity(data.scene, level.torch.wall.name, registry, options, level.built, built);
-            if (wall != entt::null) level.demolish.Restore(level.torch.wall.name, wall);
+            if (wall != entt::null) level.demolish.Restore(registry, level.torch.wall.name, wall);
         }
     }
 

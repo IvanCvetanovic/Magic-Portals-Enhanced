@@ -171,7 +171,10 @@ bool Build(const Tscn::Scene& scene, entt::registry& registry, const Options& op
 
 // One entity node, by name, added to `out` - a level's piece on its own, for a
 // rig that must not have the rest of the level in the way. entt::null, with
-// `error` set, when the node is not an entity with a body.
+// `error` set, when the node is not an entity with a body. A name `out` already
+// holds is overwritten: a handle that is no longer valid silently, and one that
+// still is destroyed first, with a warning (planning step 287, LIGHTWALL-1) - the
+// first body would otherwise be left with no handle, solid and invisible.
 entt::entity BuildEntity(const Tscn::Scene& scene, const std::string& nodeName, entt::registry& registry,
                          const Options& options, Built& out, std::string& error);
 

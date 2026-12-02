@@ -16,6 +16,7 @@
 
 #include "core/Components.hpp"
 #include "core/ConvexHullCache.hpp"
+#include "core/Log.hpp"
 #include "core/PhysicsSettings.hpp"
 #include "core/PhysicsSystem.hpp"
 #include "sim/LevelBuilder.hpp"
@@ -321,6 +322,62 @@ void BuilderRefusesWhatItCannotPlace() {
     }
 }
 
+// What the builder says when it overwrites a name (planning step 287, LIGHTWALL-1). A node built again into a Built that still holds a LIVE body of
+// that name would leave the first with no handle - solid, invisible and in nothing a level unloads - so the builder destroys it and says so; a handle
+// that is no longer valid (the body was taken away: Demolish::Break leaves its stale handle in the table) is the ordinary rebuild and says nothing.
+void BuilderNeverLeavesTheFirstBodyOfANameBehind() {
+    Tscn::Scene scene;
+    std::string error;
+    CHECK_MSG(Tscn::Parse(kLevel, scene, error), error);
+    LevelBuilder::Options options;
+    options.prismDirectory = kDirectory;
+    const auto said = []() {
+        std::size_t lines = 0;
+        for (const Log::Entry& entry : Log::Snapshot()) {
+            if (entry.category == "Magic Portals" && entry.message.find("LevelBuilder:") != std::string::npos) ++lines;
+        }
+        return lines;
+    };
+    const auto tagged = [](entt::registry& registry, const char* name) {
+        std::size_t found = 0;
+        for (auto [entity, tag, box] : registry.view<TagComponent, BoxColliderComponent>().each()) {
+            (void)entity;
+            (void)box;
+            if (tag.tag == name) ++found;
+        }
+        return found;
+    };
+
+    entt::registry registry;
+    LevelBuilder::Built built;
+    const entt::entity first = LevelBuilder::BuildEntity(scene, "wall", registry, options, built, error);
+    CHECK_MSG(first != entt::null, error);
+    if (first == entt::null) return;
+    Log::Clear();
+    CHECK_MSG(said() == 0 && tagged(registry, "wall") == 1, "a name built once says nothing and is one body");
+
+    // Built again over its standing self.
+    const entt::entity second = LevelBuilder::BuildEntity(scene, "wall", registry, options, built, error);
+    CHECK_MSG(second != entt::null && second != first, error);
+    CHECK_MSG(!registry.valid(first), "the first body of the name is destroyed, not left behind");
+    CHECK_MSG(registry.valid(second) && built.entities.at("wall") == second, "the table holds the new one");
+    CHECK_MSG(tagged(registry, "wall") == 1, "and the registry holds ONE body of the name: " + std::to_string(tagged(registry, "wall")));
+    CHECK_MSG(said() == 1, "and the builder says so once: " + std::to_string(said()));
+
+    // Built again over a body that was taken away: its handle is stale, and nothing is wrong.
+    registry.destroy(second);
+    Log::Clear();
+    const entt::entity third = LevelBuilder::BuildEntity(scene, "wall", registry, options, built, error);
+    CHECK_MSG(third != entt::null && registry.valid(third) && built.entities.at("wall") == third, error);
+    CHECK_MSG(said() == 0, "a rebuild over a stale handle says nothing: " + std::to_string(said()));
+    CHECK_MSG(tagged(registry, "wall") == 1, "and is one body");
+
+    // Another name is another entry: nothing is destroyed for it.
+    Log::Clear();
+    const entt::entity ball = LevelBuilder::BuildEntity(scene, "ball", registry, options, built, error);
+    CHECK_MSG(ball != entt::null && registry.valid(third) && said() == 0, "a different name touches nothing");
+}
+
 void runTests() {
     RefusesWhatIsNotAConvexPolygon();
     AreasAreThePolygons();
@@ -330,6 +387,7 @@ void runTests() {
     BoxRestsOnAPrism();
     BuilderPlacesEveryBodyType();
     BuilderRefusesWhatItCannotPlace();
+    BuilderNeverLeavesTheFirstBodyOfANameBehind();
 }
 
 } // namespace

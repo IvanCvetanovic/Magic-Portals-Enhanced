@@ -288,7 +288,63 @@ void MagicPortalsLayer::refreshSafeInsets(const entt::registry& registry) {
 
 // ---- attach and detach ------------------------------------------------------
 
+namespace {
+
+// WHAT NOTHING MAY OUTLIVE A LEVEL (planning step 287, LIGHTWALL-1). Every body the sim builds is destroyed by the loops of unloadLevel, each
+// found through a list the level kept; a body that fell out of its list - the torch's wall, rebuilt over itself, lost the handle of the first
+// - stayed in the registry as an invisible, solid hull for the rest of the app's run and met the player, the shots and the knights of every level
+// after it. The loops cannot find what no list names, so this does not look in a list: once everything else is done, any entity that still
+// holds a collider or a rigid body is destroyed and said so, as a leak of the level just unloaded.
+//
+// WHOSE REGISTRY THIS IS. The layer's own, and the game's app builds the engine's sample scene only when it is not a game (SupersonicApp
+// initECS, `isGame` is set by main.cpp for every run): the menu, the side walls, the edge covers and every other picture the layer draws are
+// quads with no collider, and no other layer of the game (the replay, the level visit) creates an entity. So a normal run finds nothing here, which
+// the restart suite holds across all 128 levels, and anything found is a bug to be read in the log, not a body to be kept. The one owner there
+// can be besides a level is the engine's own: a scene a developer asked for with `--scene` is loaded before any layer is attached. What held a
+// collider at the attach is therefore not the layer's to remove (`before`), by the rule "not made after the layer began" and by no name.
+std::vector<entt::entity> EntitiesWithBodies(entt::registry& registry) {
+    using namespace Supersonic;
+    std::vector<entt::entity> found;
+    const auto gather = [&found](const auto& view) {
+        for (const entt::entity entity : view) found.push_back(entity);
+    };
+    gather(registry.view<BoxColliderComponent>());
+    gather(registry.view<SphereColliderComponent>());
+    gather(registry.view<CapsuleColliderComponent>());
+    gather(registry.view<ConvexHullColliderComponent>());
+    gather(registry.view<RigidBodyComponent>());
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    return found;
+}
+
+void RemoveLeftoverColliders(entt::registry& registry, const std::vector<entt::entity>& before) {
+    using namespace Supersonic;
+    std::vector<entt::entity> left = EntitiesWithBodies(registry);
+    left.erase(std::remove_if(left.begin(), left.end(),
+                              [&before](entt::entity entity) { return std::binary_search(before.begin(), before.end(), entity); }),
+               left.end());
+    for (const entt::entity entity : left) {
+        const auto* tag = registry.try_get<TagComponent>(entity);
+        std::string held;
+        const auto note = [&held](const char* what) { held += (held.empty() ? "" : ", ") + std::string(what); };
+        if (registry.all_of<BoxColliderComponent>(entity)) note("box collider");
+        if (registry.all_of<SphereColliderComponent>(entity)) note("sphere collider");
+        if (registry.all_of<CapsuleColliderComponent>(entity)) note("capsule collider");
+        if (registry.all_of<ConvexHullColliderComponent>(entity)) note("convex hull collider");
+        if (registry.all_of<RigidBodyComponent>(entity)) note("rigid body");
+        SUPERSONIC_LOG_WARN("Magic Portals") << "unloadLevel: left behind by the level just unloaded and destroyed now: "
+                                             << (tag != nullptr ? tag->tag : std::string("an entity with no tag")) << " ("
+                                             << held << ")" << std::endl;
+        registry.destroy(entity);
+    }
+}
+
+} // namespace
+
 void MagicPortalsLayer::OnAttach(entt::registry& registry) {
+    // Before anything this layer makes: whatever already holds a body is not a level's (see RemoveLeftoverColliders).
+    m_bodiesBeforeAttach = EntitiesWithBodies(registry);
     // The port thinks at 60 Hz, and the layer states it: there is no scene to
     // author the clock in.
     auto& clock = registry.ctx().contains<Supersonic::SimulationClock>()
@@ -1881,6 +1937,8 @@ void MagicPortalsLayer::unloadLevel(entt::registry& registry, bool keepLightmaps
     m_level = Game::Level{};
     m_loaded = false;
     m_ambient = glm::dvec3(1.0);
+    // LAST, after every list above has had its say: what is still solid belongs to no level.
+    RemoveLeftoverColliders(registry, m_bodiesBeforeAttach);
 }
 
 namespace {

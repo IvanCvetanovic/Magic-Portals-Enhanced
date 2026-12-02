@@ -124,7 +124,7 @@ struct State {
         bool spentFlight = false;   // the player's shot worked a switch and is gone
         int spentFireball = -1;     // or this fireball did, by index
         bool takeWallAway = false;  // its 1500 ms are up: Demolish should break it
-        bool putWallBack = false;   // a signal was shot: Game should rebuild it
+        bool putWallBack = false;   // a signal was shot: Game takes down any body the wall still has and builds it again (LIGHTWALL-1)
     };
 
     // One tick, after the physics step. `flightPx` is where the player's shot is,

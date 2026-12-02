@@ -2,6 +2,7 @@
 
 #include "core/Components.hpp"
 #include "core/Json.hpp"
+#include "core/Log.hpp"
 #include "sim/Units.hpp"
 
 #include <algorithm>
@@ -277,9 +278,17 @@ entt::entity State::Break(entt::registry& registry, const std::string& name, con
     return entt::null;
 }
 
-void State::Restore(const std::string& name, entt::entity body) {
+void State::Restore(entt::registry& registry, const std::string& name, entt::entity body) {
     for (Breakable& breakable : breakables) {
         if (breakable.name != name) continue;
+        // A body this wall still holds would lose its only handle to the one taken now: invisible, solid and in no list the layer
+        // unloads (LIGHTWALL-1). The caller is meant to have taken it down first, so this is the second line, and it says so.
+        if (breakable.body != body && registry.valid(breakable.body)) {
+            SUPERSONIC_LOG_WARN("Magic Portals") << "Demolish::Restore: " << name
+                                                 << " still held a standing body, which is destroyed before the new one is taken"
+                                                 << std::endl;
+            registry.destroy(breakable.body);
+        }
         breakable.broken = false;
         breakable.brokenBy.clear();
         breakable.destroy = false;

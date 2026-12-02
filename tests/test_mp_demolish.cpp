@@ -19,6 +19,7 @@
 #include "MpSuite.hpp"
 
 #include "core/Components.hpp"
+#include "core/Log.hpp"
 #include "core/PhysicsSettings.hpp"
 #include "sim/Boss.hpp"
 #include "sim/Demolish.hpp"
@@ -595,8 +596,45 @@ void BreakAndRestoreByName() {
     CHECK(!run.registry.valid(body));
     CHECK_MSG(run.level.demolish.Break(run.registry, "breakable_wall_1040", "again") == entt::null, "once only");
     const entt::entity again = run.registry.create();
-    run.level.demolish.Restore("breakable_wall_1040", again);
+    run.level.demolish.Restore(run.registry, "breakable_wall_1040", again);
     CHECK(!wall->broken && wall->brokenBy.empty() && wall->body == again);
+}
+
+// A wall restored while it still holds a standing body must not lose that body (planning step 287, LIGHTWALL-1): Restore destroys the old
+// one before it takes the new, and says so in the log. The ordinary way back (Break first, then Restore) says nothing, and a Restore of the very
+// body the wall holds destroys nothing.
+void RestoreDestroysAStandingBodyAndSaysSo() {
+    Run run;
+    if (!Begin("level11a", run)) return;
+    const Demolish::Breakable* wall = run.level.demolish.FindBreakable("breakable_wall_1040");
+    if (wall == nullptr) return;
+    const entt::entity first = wall->body;
+    CHECK(first != entt::null && run.registry.valid(first));
+
+    const auto said = []() {
+        std::size_t lines = 0;
+        for (const Supersonic::Log::Entry& entry : Supersonic::Log::Snapshot()) {
+            if (entry.category == "Magic Portals" && entry.message.find("Demolish::Restore") != std::string::npos) ++lines;
+        }
+        return lines;
+    };
+
+    Supersonic::Log::Clear();
+    run.level.demolish.Restore(run.registry, "breakable_wall_1040", first);
+    CHECK_MSG(run.registry.valid(first) && wall->body == first && said() == 0, "a Restore of the body it holds destroys nothing and says nothing");
+
+    const entt::entity second = run.registry.create();
+    run.level.demolish.Restore(run.registry, "breakable_wall_1040", second);
+    CHECK_MSG(!run.registry.valid(first), "a Restore over a standing body destroys it (Demolish.cpp, the guard in Restore)");
+    CHECK_MSG(wall->body == second && !wall->broken, "and the wall holds the new one");
+    CHECK_MSG(said() == 1, "and says so once: " + std::to_string(said()));
+
+    // The ordinary way back: taken down first, nothing to say.
+    Supersonic::Log::Clear();
+    CHECK(run.level.demolish.Break(run.registry, "breakable_wall_1040", "a script") == second);
+    const entt::entity third = run.registry.create();
+    run.level.demolish.Restore(run.registry, "breakable_wall_1040", third);
+    CHECK_MSG(wall->body == third && said() == 0, "Break and then Restore says nothing");
 }
 
 // ---- planning step 160 (STK): a stone that begins to touch the player fast enough kills him ----------------
@@ -1295,6 +1333,7 @@ void runTests() {
     ABlastTakesACarrancaAndItSpitsNoMore();
     ABlastTakesBothStatuesOf2_23();
     BreakAndRestoreByName();
+    RestoreDestroysAStandingBodyAndSaysSo();
     AStoneKillsThePlayerAboveTwoAndAHalfAndNotAtIt();
     AStonesKillIsFoldedIntoHazardsAndTheBeholdersRocksAreLeftToBoss();
     TheWallsGateIsTheCallbacks();

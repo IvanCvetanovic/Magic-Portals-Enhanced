@@ -17,6 +17,11 @@
 //   the toggle  shooting the orbiting flame puts the torch back out and REBUILDS
 //               the wall. A port that built only the first half would play every
 //               level correctly and still be wrong about the mechanism.
+//   the one wall  after ANY sequence of lightings and put-outs, early (inside the wall's 1500 ms) or late, the level holds one wall body while
+//               the wall is up and none while it is down, on every tick (planning step 287, LIGHTWALL-1: a put-out inside the fade built a second
+//               body over the standing one and lost the first, which stayed in the registry for the rest of the run, invisible and solid). The
+//               fix is in Game; the two guards behind it (Demolish::Restore, LevelBuilder) and the layer's sweep must stay SILENT here, which is
+//               what says it is the fix and not a guard that kept the count right.
 //   the fuel    hasProjectileAround takes a fireball as readily as a portal shot,
 //               so a fire diamond works these switches too.
 //   the light   what the level is drawn with follows the switch: darkest's 0.01 in
@@ -30,6 +35,7 @@
 #include "MpSuite.hpp"
 
 #include "core/Components.hpp"
+#include "core/Log.hpp"
 #include "sim/Game.hpp"
 #include "sim/Lighting.hpp"
 #include "sim/Tiers.hpp"
@@ -44,7 +50,9 @@
 #include <system_error>
 
 using namespace MagicPortals;
+using Supersonic::ConvexHullColliderComponent;
 using Supersonic::RigidBodyComponent;
+using Supersonic::TagComponent;
 using Supersonic::TransformComponent;
 
 namespace {
@@ -103,6 +111,69 @@ bool WallBodyAlive(const Run& run) {
         return breakable.body != entt::null && run.registry.valid(breakable.body);
     }
     return false;
+}
+
+// How many bodies the light wall has in the registry, found the way nothing in the sim finds them: by the tag its builder gives its entity and the
+// hull it is built of. Not through Built or Demolish, which is exactly what lost the first body of a wall built twice.
+std::size_t WallHulls(Run& run) {
+    std::size_t hulls = 0;
+    for (auto [entity, tag, hull] : run.registry.view<TagComponent, ConvexHullColliderComponent>().each()) {
+        (void)entity;
+        (void)hull;
+        if (tag.tag == run.level.torch.wall.name) ++hulls;
+    }
+    return hulls;
+}
+
+// What the guards behind the fix say when they act: Demolish::Restore's, LevelBuilder's and the layer's sweep. The fix leaves them nothing to say.
+std::size_t GuardLines() {
+    std::size_t lines = 0;
+    for (const Supersonic::Log::Entry& entry : Supersonic::Log::Snapshot()) {
+        if (entry.category != "Magic Portals") continue;
+        if (entry.message.find("Demolish::Restore") != std::string::npos || entry.message.find("LevelBuilder:") != std::string::npos ||
+            entry.message.find("left behind by the level") != std::string::npos) {
+            ++lines;
+        }
+    }
+    return lines;
+}
+
+// A torch put out is a shot spent on its signal.
+void PutTheTorchOut(Run& run) {
+    PutShotAt(run, run.level.torch.signal.atPx);
+    Tick(run);
+}
+
+// A torch lit is a shot spent on the torch.
+void LightTheTorch(Run& run) {
+    PutShotAt(run, run.level.torch.lights[0].atPx);
+    Tick(run);
+}
+
+// The invariant of this step, held on every tick: the wall's body count follows the wall. Up (not gone) it is ONE, and gone it is NONE, so a body
+// made twice or never taken away is seen the tick it happens and not at the end. The ticks that break it are counted and the first is described,
+// so that a run of thousands of ticks is one check and not thousands.
+struct Held {
+    int ticks = 0;
+    int broken = 0;
+    std::string first;
+};
+
+void TickAndHold(Run& run, Held& held, const std::string& when) {
+    Tick(run);
+    ++held.ticks;
+    const std::size_t want = run.level.torch.wall.gone ? 0u : 1u;
+    const std::size_t have = WallHulls(run);
+    if (have == want) return;
+    if (held.broken++ == 0) {
+        held.first = when + ", tick " + std::to_string(held.ticks) + ": the wall is " + (run.level.torch.wall.gone ? "down" : "up") +
+                     " and the registry holds " + std::to_string(have) + " body(ies) of it, not " + std::to_string(want);
+    }
+}
+
+void CheckHeld(const Held& held, const std::string& what) {
+    CHECK_MSG(held.broken == 0, what + ": the count of the wall's bodies broke on " + std::to_string(held.broken) + " of " + std::to_string(held.ticks) +
+                                    " ticks, first at " + held.first);
 }
 
 void theRulesAndWhatTheLevelsHold() {
@@ -212,9 +283,12 @@ void shootingTheSignalPutsTheWallBack() {
               "and it MOVES, which is what makes it a shot worth aiming");
 
     // Let the wall finish going, so the restore is a real rebuild.
+    Supersonic::Log::Clear();
+    CHECK_EQ(WallHulls(run), std::size_t{1});
     for (int tick = 0; tick < 100; ++tick) Tick(run);
     CHECK_MSG(run.level.torch.wall.gone, "the wall went");
     CHECK_MSG(!WallBodyAlive(run), "and its body with it");
+    CHECK_MSG(WallHulls(run) == 0, "and none of it is left in the registry");
 
     PutShotAt(run, run.level.torch.signal.atPx);
     Tick(run);
@@ -226,6 +300,89 @@ void shootingTheSignalPutsTheWallBack() {
     CHECK_EQ(run.level.torch.wallsBack, 1);
     CHECK_MSG(WallBodyAlive(run), "and it is SOLID again, rebuilt into the registry");
     CHECK_MSG(!run.level.portals.flight.has_value(), "that shot was spent too");
+    CHECK_MSG(WallHulls(run) == 1, "as ONE body: " + std::to_string(WallHulls(run)));
+    CHECK_MSG(GuardLines() == 0, "the late way back needs none of the guards");
+}
+
+// LIGHTWALL-1, the early way back. The torch is lit, and its signal is shot while the wall still stands in its 1500 ms: Torch calls the removal off
+// and the wall is put back, but there is nothing to put back - its body never went. Before the fix Game built a second one over it, the first lost
+// its only handles and stayed in the registry for the rest of the run (an invisible, solid hull at the wall's place in every level after it). The
+// original ends with ONE wall as well: addLightWall adds the new one and the old one deletes itself.
+void shootingTheSignalInsideTheFadeLeavesOneWall() {
+    Run run;
+    if (!Begin(kWalled, run)) return;
+    if (run.level.torch.lights.empty() || !run.level.torch.wall.present) return;
+    Supersonic::Log::Clear();
+    CHECK_EQ(WallHulls(run), std::size_t{1});
+    const entt::entity first = run.level.built.entities.at(run.level.torch.wall.name);
+
+    Held held;
+    LightTheTorch(run);
+    CHECK_MSG(run.level.torch.wall.going && run.level.torch.signal.present, "lit: the wall is flagged and the signal added");
+    for (int tick = 0; tick < 10; ++tick) TickAndHold(run, held, "inside the fade");
+    CHECK_MSG(run.level.torch.wall.going && !run.level.torch.wall.gone && WallHulls(run) == 1, "ten ticks in, the wall stands and is flagged");
+
+    PutTheTorchOut(run);
+    CHECK_MSG(!run.level.torch.signal.present && !run.level.torch.lights[0].lit, "the signal is shot, inside the fade, and the torch is out");
+    CHECK_EQ(run.level.torch.wallsBack, 1);
+    CHECK_MSG(!run.level.torch.wall.going && !run.level.torch.wall.gone, "the wall is neither flagged nor gone: the removal was called off");
+    CHECK_MSG(WallHulls(run) == 1, "and ONE body of it stands, not two: " + std::to_string(WallHulls(run)));
+    CHECK_MSG(WallBodyAlive(run), "Demolish holds it");
+    const entt::entity now = run.level.built.entities.at(run.level.torch.wall.name);
+    CHECK_MSG(run.registry.valid(now), "and so does the level's table, with a body that is alive");
+    CHECK_MSG(!run.registry.valid(first), "the first body was taken down, not left behind: nothing holds it any more");
+
+    // Let everything settle: well over the 1500 ms, which would have taken the wall had it not been called off.
+    for (int tick = 0; tick < 200; ++tick) TickAndHold(run, held, "settling");
+    CHECK_MSG(run.level.torch.wallsGone == 0 && !run.level.torch.wall.gone, "the wall never went, as its torch is out");
+    CHECK_EQ(WallHulls(run), std::size_t{1});
+
+    // And taking the wall away again leaves none.
+    LightTheTorch(run);
+    for (int tick = 0; tick < 100; ++tick) TickAndHold(run, held, "the second lighting");
+    CheckHeld(held, "a put-out inside the fade, then a lighting");
+    CHECK_MSG(run.level.torch.wall.gone && run.level.torch.wallsGone == 1, "the second lighting takes the wall away");
+    CHECK_MSG(WallHulls(run) == 0 && !WallBodyAlive(run), "and none of it is left, not even the first body: " + std::to_string(WallHulls(run)));
+    CHECK_MSG(GuardLines() == 0, "and the guards behind the fix had nothing to say, so the fix is what kept the count: " + std::to_string(GuardLines()) + " line(s)");
+}
+
+// The same, over every order of early and late put-outs up to four, each ended by a lighting that takes the wall for good: the wall's body count
+// follows its state on EVERY tick (TickAndHold) and the guards are never needed. The triple shot - lit, put out inside the fade, lit
+// again - is among them, and leaves none after its fade.
+void everyOrderOfEarlyAndLatePutOutsLeavesOneWallWhileItIsUpAndNoneWhileItIsDown() {
+    constexpr int kEarlyTicks = 12; // 190 ms into a 1500 ms fade
+    constexpr int kLateTicks = 110; // past it, at the port's 16 ms tick
+    int sequences = 0;
+    for (int length = 1; length <= 4; ++length) {
+        for (int pattern = 0; pattern < (1 << length); ++pattern) {
+            Run run;
+            if (!Begin(kWalled, run)) return;
+            if (run.level.torch.lights.empty() || !run.level.torch.wall.present) return;
+            Supersonic::Log::Clear();
+            std::string said;
+            Held held;
+            for (int one = 0; one < length; ++one) {
+                const bool early = ((pattern >> one) & 1) != 0;
+                said += early ? "E" : "L";
+                LightTheTorch(run);
+                const std::string when = "put-outs " + said + " (" + std::to_string(sequences) + "), lighting " + std::to_string(one + 1);
+                for (int tick = 0; tick < (early ? kEarlyTicks : kLateTicks); ++tick) TickAndHold(run, held, when);
+                CHECK_MSG(run.level.torch.signal.present, when + ": the signal is up to be shot");
+                PutTheTorchOut(run);
+                CHECK_MSG(!run.level.torch.wall.gone && WallHulls(run) == 1, when + ": put out, the wall is up as ONE body: " + std::to_string(WallHulls(run)));
+                for (int tick = 0; tick < 20; ++tick) TickAndHold(run, held, when);
+            }
+            // The last lighting is left alone: the wall goes, and stays gone.
+            LightTheTorch(run);
+            for (int tick = 0; tick < 140; ++tick) TickAndHold(run, held, "the last lighting after " + said);
+            CheckHeld(held, "put-outs " + said);
+            CHECK_MSG(run.level.torch.wall.gone && WallHulls(run) == 0 && !WallBodyAlive(run),
+                      "the last lighting after " + said + " takes the wall for good: " + std::to_string(WallHulls(run)) + " body(ies) left");
+            CHECK_MSG(GuardLines() == 0, "after " + said + " the guards behind the fix said nothing: " + std::to_string(GuardLines()) + " line(s)");
+            ++sequences;
+        }
+    }
+    CHECK_EQ(sequences, 30);
 }
 
 // The ambient light the level is drawn with, through the whole toggle, as the
@@ -384,6 +541,8 @@ void runTests() {
     aShotLightsATorchAndIsSpent();
     theWallStandsForASecondAndAHalf();
     shootingTheSignalPutsTheWallBack();
+    shootingTheSignalInsideTheFadeLeavesOneWall();
+    everyOrderOfEarlyAndLatePutOutsLeavesOneWallWhileItIsUpAndNoneWhileItIsDown();
     aFireballWorksASwitchToo();
     theAmbientFollowsTheTorch();
     everyTorchLevelFindsThem();

@@ -39,6 +39,7 @@
 #include "core/Input.hpp"
 #include "core/InterpolationSystem.hpp"
 #include "core/Json.hpp"
+#include "core/Log.hpp"
 #include "core/PhysicsSettings.hpp"
 #include "core/PhysicsSystem.hpp"
 #include "core/RenderSettings.hpp"
@@ -3428,7 +3429,9 @@ void APlayerPushesATriggerItHasNotEntered() {
     // 10 wide, from 30 to 40 ahead of the body, and 60 tall about its centre.
     const double nearFace = start.x + 30.0;
     const double farFace = start.x + 40.0;
-    addTriggerBox(registry, glm::dvec2(start.x + 35.0, start.y), glm::dvec2(10.0, 60.0));
+    // The case owns this box and takes it down before the level is unloaded: the sweep at the end of unloadLevel (planning step 287) would otherwise
+    // remove it and say so, and a log that says so only for a real leak is what the suites' silence checks read.
+    const entt::entity trigger = addTriggerBox(registry, glm::dvec2(start.x + 35.0, start.y), glm::dvec2(10.0, 60.0));
     bool pushedApproaching = false;
     bool pushedInside = false;
     bool pushedPast = false;
@@ -3457,6 +3460,7 @@ void APlayerPushesATriggerItHasNotEntered() {
     CHECK_MSG(pushedApproaching, "the arm out as the trigger comes within the ray's reach");
     CHECK_MSG(sawInside && !pushedInside, "and in while the body is inside it, which the ray starts inside");
     CHECK_MSG(sawPast && !pushedPast, "and in once past it: walked to x " + std::to_string(lastX));
+    registry.destroy(trigger);
     layer.OnDetach(registry);
 }
 
@@ -3479,7 +3483,7 @@ void AWeightlessPlayerNeverPushes() {
     if (mageQuad == entt::null) return;
     const glm::dvec2 at =
         MagicPortals::Units::ToPixels(registry.get<TransformComponent>(layer.SimLevel()->player).position);
-    addTriggerBox(registry, glm::dvec2(at.x + 15.0, at.y), glm::dvec2(6.0, 80.0));
+    const entt::entity trigger = addTriggerBox(registry, glm::dvec2(at.x + 15.0, at.y), glm::dvec2(6.0, 80.0)); // taken down below, as in the case above
     bool pushed = false;
     for (int tick = 0; tick < 60; ++tick) {
         tickWithFlipbooks(layer, registry, {MagicPortalsLayer::kRight});
@@ -3487,6 +3491,7 @@ void AWeightlessPlayerNeverPushes() {
         pushed = pushed || first / 4 != 2;
     }
     CHECK_MSG(!pushed, "row 2 on every step, never the arm out");
+    registry.destroy(trigger);
     layer.OnDetach(registry);
 }
 
@@ -14059,6 +14064,99 @@ void ALitTorchLeavesAGhostWhereItsWallStood() {
     CHECK_MSG(second.drawn && std::fabs(second.alpha - firstAlpha) < 1e-9 &&
                   std::fabs(second.scale.x - firstScale.x) < 1e-9,
               "and its second ghost starts where the first did: " + std::to_string(second.alpha));
+    layer.OnDetach(registry);
+}
+
+// LIGHTWALL-1 on the layer (planning step 287): 4-29's torch is lit and its signal is shot INSIDE the wall's 1500 ms, which ALitTorchLeavesAGhostWhereItsWallStood
+// does not do (it waits for the wall to go). The wall is put back as ONE body - the standing one is taken down and a new one built, so the way back is the one
+// the late case has - the ghost goes on the tick it does, the wall is never counted gone (no quake, no dust, no sound of one), and a lighting after it takes the
+// wall for good with no body of it left, in this level or in the one after.
+void AnEarlyPutOutOfTheTorchPutsOneWallBack() {
+    if (!OriginalArtIsThere("AnEarlyPutOutOfTheTorchPutsOneWallBack")) return;
+    entt::registry registry;
+    publishViewport(registry);
+    MagicPortalsLayer layer(TestPaths(), "level28c");
+    layer.OnAttach(registry);
+    CHECK_MSG(layer.SimLevel() != nullptr && layer.ArtError().empty() && layer.LightingError().empty(),
+              layer.LoadError() + layer.ArtError() + layer.LightingError());
+    if (layer.SimLevel() == nullptr || !layer.ArtError().empty()) return;
+    if (layer.SimLevel()->torch.lights.empty() || !layer.SimLevel()->torch.wall.present) {
+        CHECK_MSG(false, "4-29 places a torch and a light wall");
+        return;
+    }
+    const std::string wallName = layer.SimLevel()->torch.wall.name;
+    const glm::dvec2 torchPx = layer.SimLevel()->torch.lights[0].atPx;
+    waitForFirstTap(layer, registry);
+    Supersonic::Log::Clear();
+    CHECK_MSG(Tagged(registry, wallName.c_str()) == 1, "the level starts with one body of its wall");
+
+    // Lit; then wait until a second tap would be taken (400 ms after the first), and shoot the signal.
+    shoot(layer, registry, screenOf(registry, torchPx));
+    int sinceTap = 2;
+    while (sinceTap < 240 && !layer.SimLevel()->torch.lights[0].lit) {
+        tickWith(layer, registry, kRest, {}, {});
+        ++sinceTap;
+    }
+    CHECK_MSG(layer.SimLevel()->torch.lights[0].lit, "a shot at 4-29's torch lit it: " + lastFailure(layer));
+    if (!layer.SimLevel()->torch.lights[0].lit) return;
+    tickWith(layer, registry, kRest, {}, {});
+    ++sinceTap;
+    CHECK_MSG(layer.LightWallGhost().drawn && layer.SimLevel()->torch.signal.present, "the ghost stands where the wall is going, and the signal circles");
+    while (sinceTap < 27) {
+        tickWith(layer, registry, kRest, {}, {});
+        ++sinceTap;
+    }
+    CHECK_MSG(layer.SimLevel()->torch.wall.going && !layer.SimLevel()->torch.wall.gone, "the wall still stands, flagged, when the second tap is made");
+    shoot(layer, registry, screenOf(registry, layer.SimLevel()->torch.signal.atPx));
+    int back = 0;
+    while (back < 240 && layer.SimLevel()->torch.wallsBack == 0) {
+        tickWith(layer, registry, kRest, {}, {});
+        ++back;
+    }
+    CHECK_MSG(layer.SimLevel()->torch.wallsBack == 1, "the second tap put the torch out: " + lastFailure(layer));
+    if (layer.SimLevel()->torch.wallsBack != 1) return;
+    CHECK_MSG(layer.SimLevel()->torch.wallsGone == 0 && !layer.SimLevel()->torch.wall.gone,
+              "and it was INSIDE the wall's fade: the wall never went (else this case checks the late way back, and the one above does)");
+    if (layer.SimLevel()->torch.wallsGone != 0) return;
+    const MagicPortalsLayer::LightWallGhostReport gone = layer.LightWallGhost();
+    CHECK_MSG(!gone.added && !gone.drawn && Tagged(registry, "Magic Portals Wall Ghost") == 0, "the ghost goes on the same tick");
+    CHECK_MSG(Tagged(registry, wallName.c_str()) == 1, "and the wall is ONE body of it, not the standing one and a second: " + std::to_string(Tagged(registry, wallName.c_str())));
+    CHECK_MSG(SpriteOf(registry, "Magic Portals Sprite", "breakable_wall_sand.png") == entt::null,
+              "its own picture is taken as a rebuilt wall's is: the first body is gone, and the effect stands in for it");
+
+    // Settled, still one body and still never gone; then a lighting takes it for good.
+    for (int tick = 0; tick < 200; ++tick) tickWith(layer, registry, kRest, {}, {});
+    CHECK_MSG(Tagged(registry, wallName.c_str()) == 1 && layer.SimLevel()->torch.wallsGone == 0, "200 ticks on: one body, and the wall has not gone");
+    landShot(layer, registry);
+    shoot(layer, registry, screenOf(registry, torchPx));
+    int again = 0;
+    while (again < 240 && layer.SimLevel()->torch.lit < 2) {
+        tickWith(layer, registry, kRest, {}, {});
+        ++again;
+    }
+    CHECK_MSG(layer.SimLevel()->torch.lit == 2, "the torch lights again: " + lastFailure(layer));
+    if (layer.SimLevel()->torch.lit != 2) return;
+    for (int tick = 0; tick < 130; ++tick) tickWith(layer, registry, kRest, {}, {});
+    CHECK_MSG(layer.SimLevel()->torch.wall.gone && layer.SimLevel()->torch.wallsGone == 1, "the second lighting takes the wall away");
+    CHECK_MSG(Tagged(registry, wallName.c_str()) == 0, "and not a body of it is left, not even the first: " + std::to_string(Tagged(registry, wallName.c_str())));
+
+    // And the level after this one holds nothing of it, and no guard had a word to say through all of it.
+    press(layer, registry, MagicPortalsLayer::kSkip);
+    for (int tick = 0; tick < 5; ++tick) tickWith(layer, registry, kRest, {}, {});
+    CHECK_MSG(layer.Current() != nullptr && layer.Current()->name != "level28c", "N went on to the next level");
+    // The next level may carry a wall of the same node name of its own (the torch levels were made from one another), and it is then the ONE it places.
+    const bool sameName = layer.SimLevel() != nullptr && layer.SimLevel()->torch.wall.present && layer.SimLevel()->torch.wall.name == wallName;
+    CHECK_MSG(Tagged(registry, wallName.c_str()) == (sameName ? 1 : 0),
+              "the next level holds no body of this one's wall, only its own: " + std::to_string(Tagged(registry, wallName.c_str())));
+    std::size_t guards = 0;
+    for (const Supersonic::Log::Entry& entry : Supersonic::Log::Snapshot()) {
+        if (entry.category == "Magic Portals" &&
+            (entry.message.find("left behind by the level") != std::string::npos || entry.message.find("Demolish::Restore") != std::string::npos ||
+             entry.message.find("LevelBuilder:") != std::string::npos)) {
+            ++guards;
+        }
+    }
+    CHECK_MSG(guards == 0, "and the sweep and the two guards behind the fix said nothing: " + std::to_string(guards) + " line(s)");
     layer.OnDetach(registry);
 }
 
@@ -36035,6 +36133,7 @@ void runTests() {
     ALitTorchBakesTheLevelAtRunTime();
     EveryLightWallStandsReadyToLeaveItsGhost();
     ALitTorchLeavesAGhostWhereItsWallStood();
+    AnEarlyPutOutOfTheTorchPutsOneWallBack();
     AShotIntoA17WallEndsInPortalFail();
     AnAntiportalTapOn17EndsRedAtZeroAndShakes();
     TheBlockerKillsF3sLongShotRedAndShakesAfter();

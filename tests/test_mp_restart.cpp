@@ -23,6 +23,13 @@
 // MUTATION CHECK (the step's record has the run): with the destroy loop for the knights' bodies out of MagicPortalsLayer::unloadLevel, the census, the
 // detach sweep and the pins fail; with it in, they pass. The knight-free control passes either way.
 //
+// AND THE SECOND LEAK, the torch's light wall (planning step 287, LIGHTWALL-1). The census above counted rigid bodies and sphere, box and capsule
+// colliders, and the wall is a convex hull: it counts them now, which is the one thing that could not see the leak. A put-out of the torch inside the
+// wall's 1500 ms built a second wall over the standing one and lost the first, which stayed in the registry through every later level of the run. Held
+// here: the case that plays that put-out on 4-27 and then retries and changes level; the sweep that ends unloadLevel, which finds nothing in a normal
+// run (every level of the game, and the knight levels' retries and skips, are checked SILENT) and removes what it does find; and the rule that
+// whatever held a body before the layer attached is not its to remove.
+//
 // No window and no Vulkan, as test_mp_layer: the app steps physics once before each layer tick, so this suite does the same.
 
 #include "TestHarness.hpp"
@@ -32,6 +39,7 @@
 
 #include "core/Components.hpp"
 #include "core/Input.hpp"
+#include "core/Log.hpp"
 #include "core/PhysicsSystem.hpp"
 #include "core/ViewportInfo.hpp"
 
@@ -75,6 +83,10 @@ constexpr const char* kButtonNode = "button_1656";
 constexpr const char* kStallLevelA = "level15b"; // 3-16
 constexpr const char* kStallLevelB = "level20b"; // 3-21
 constexpr const char* kControlLevel = "level6c"; // 4-07: no knight
+// 4-27: its torch (146, 42) is shot from where the player starts, and the wall it takes away is light_wall_ent_1859, a convex hull (the route
+// tests/routes/level26c.json lights it on tick 99 and puts it out on 199, late).
+constexpr const char* kTorchLevel = "level26c";
+constexpr const char* kTorchWall = "light_wall_ent_1859";
 
 // How long a level lives for the census, and how many times it is retried: knights exist from the level's start, so a short life says it all and
 // stays clear of anything timed (a launcher's first stone, a particle pool).
@@ -148,6 +160,21 @@ void idle(MagicPortalsLayer& layer, entt::registry& registry, int ticks = 1) {
 
 void press(MagicPortalsLayer& layer, entt::registry& registry, const char* action) { tickWith(layer, registry, {action}, {action}); }
 
+// The lines the log holds that say a guard acted: the layer's sweep at the end of unloadLevel, Demolish::Restore's and LevelBuilder's. A normal run
+// - every level, retries, skips, a torch put out early - leaves them nothing to say, which is what says the bodies are taken down where they are
+// made and not by a guard that catches them after.
+std::size_t GuardLines() {
+    std::size_t lines = 0;
+    for (const Log::Entry& entry : Log::Snapshot()) {
+        if (entry.category != "Magic Portals") continue;
+        if (entry.message.find("left behind by the level") != std::string::npos || entry.message.find("Demolish::Restore") != std::string::npos ||
+            entry.message.find("LevelBuilder:") != std::string::npos) {
+            ++lines;
+        }
+    }
+    return lines;
+}
+
 // A layer on one level of the converted game, with the registry it lives in. The destructor detaches, as the app does.
 struct Rig {
     entt::registry registry;
@@ -202,6 +229,7 @@ struct Census {
     std::size_t spheres = 0;
     std::size_t boxes = 0;
     std::size_t capsules = 0;
+    std::size_t hulls = 0; // the polygons: platforms, walls, doors - and the torch's light wall, which the first census could not see
     std::size_t transforms = 0;
     // The bodies wearing a knight's name (the sim tags a knight's body with its marker's name), by name.
     std::map<std::string, int> knights;
@@ -214,6 +242,7 @@ Census CensusOf(entt::registry& registry, const std::set<std::string>& knightNam
     census.spheres = registry.view<SphereColliderComponent>().size();
     census.boxes = registry.view<BoxColliderComponent>().size();
     census.capsules = registry.view<CapsuleColliderComponent>().size();
+    census.hulls = registry.view<ConvexHullColliderComponent>().size();
     census.transforms = registry.view<TransformComponent>().size();
     for (auto [entity, tag] : registry.view<TagComponent>().each()) {
         (void)entity;
@@ -232,6 +261,7 @@ std::string DeltaOf(const Census& was, const Census& now) {
     say("sphere colliders", was.spheres, now.spheres);
     say("box colliders", was.boxes, now.boxes);
     say("capsule colliders", was.capsules, now.capsules);
+    say("convex hull colliders", was.hulls, now.hulls);
     say("transforms", was.transforms, now.transforms);
     std::set<std::string> names;
     for (const auto& [name, count] : was.knights) {
@@ -345,6 +375,7 @@ void EveryLevelLeavesNoBodyBehindWhenItIsDetached() {
     CHECK_EQ(names.size(), std::size_t{128});
     g_knightLevels.clear();
     for (const std::string& name : names) {
+        Log::Clear();
         Rig rig(name);
         if (!rig.ok) continue;
         idle(rig.layer, rig.registry, 30);
@@ -352,10 +383,12 @@ void EveryLevelLeavesNoBodyBehindWhenItIsDetached() {
         if (knights > 0) g_knightLevels.push_back(name);
         rig.Detach();
         const Census left = CensusOf(rig.registry, {});
-        CHECK_MSG(left.rigidBodies == 0 && left.spheres == 0 && left.boxes == 0 && left.capsules == 0,
+        CHECK_MSG(left.rigidBodies == 0 && left.spheres == 0 && left.boxes == 0 && left.capsules == 0 && left.hulls == 0,
                   name + " (" + std::to_string(knights) + " knights placed): detached, the registry still holds " + std::to_string(left.rigidBodies) +
-                      " rigid bodies, " + std::to_string(left.spheres) + " sphere, " + std::to_string(left.boxes) + " box and " +
-                      std::to_string(left.capsules) + " capsule colliders");
+                      " rigid bodies, " + std::to_string(left.spheres) + " sphere, " + std::to_string(left.boxes) + " box, " +
+                      std::to_string(left.capsules) + " capsule and " + std::to_string(left.hulls) + " convex hull colliders");
+        // The sweep that ends unloadLevel would hide a leak from the census above: it finds nothing here, or a body was left that no list named.
+        CHECK_MSG(GuardLines() == 0, name + ": the sweep at the end of unloadLevel found something left behind (" + std::to_string(GuardLines()) + " line(s) in the log)");
     }
     CHECK_MSG(g_knightLevels.size() == kKnightLevelsAudited, "the converted levels hold " + std::to_string(g_knightLevels.size()) +
                                                               " levels with a knight, and the audit of planning step 242 counted " + std::to_string(kKnightLevelsAudited));
@@ -367,6 +400,7 @@ void EveryLevelLeavesNoBodyBehindWhenItIsDetached() {
 
 // The census of one level: fresh, after three retries, and after away-and-back.
 void CheckTheCensusOf(const std::string& level, bool expectKnights) {
+    Log::Clear();
     const Snapshot fresh = FreshSnapshot(level, kCensusTicks);
     if (!fresh.ok) return;
     CHECK_MSG(fresh.names.empty() == !expectKnights && fresh.census.knights.size() == fresh.names.size(),
@@ -388,6 +422,7 @@ void CheckTheCensusOf(const std::string& level, bool expectKnights) {
                                                    DeltaOf(fresh.census, back.census) + "(knights alive at the exits, summed: " +
                                                    std::to_string(back.knightsAtExits) + ")");
     }
+    CHECK_MSG(GuardLines() == 0, level + ": three retries and a skip and back left the sweep, or a guard, something to say (" + std::to_string(GuardLines()) + " line(s))");
 }
 
 void ALevelThatWasLeftLeavesNothingOfItsKnights() {
@@ -618,6 +653,172 @@ void AKnightFreeLevelPlaysTheSameAfterThreeRetries() {
                                                                                 " px from where a fresh life's rests");
 }
 
+// ---- the torch's wall, and the sweep -----------------------------------------------------------------------------------------------------------
+
+// Where a point of the level shows on the 1280 x 720 viewport, by the camera's own matrices (test_mp_layer's way): a tap is read back through the
+// same camera, so the two paths check each other.
+glm::vec2 ScreenOf(entt::registry& registry, const glm::dvec2& px) {
+    entt::entity camera = entt::null;
+    for (auto [entity, one] : registry.view<CameraComponent>().each()) {
+        if (one.isPrimary) camera = entity;
+    }
+    const auto& view = registry.get<CameraComponent>(camera);
+    const glm::vec3 world = Units::ToWorld(px.x, px.y);
+    const glm::vec4 clip = view.getProjectionMatrix() * view.getViewMatrix() * glm::vec4(world, 1.0f);
+    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    return glm::vec2((ndc.x + 1.0f) * 0.5f * 1280.0f, (ndc.y + 1.0f) * 0.5f * 720.0f);
+}
+
+// A finger's tap: down on one tick and up on the next, where it went down - and the shot leaves on the up (placement.json `release`).
+void ShootAt(MagicPortalsLayer& layer, entt::registry& registry, const glm::dvec2& levelPx) {
+    const glm::vec2 pointer = ScreenOf(registry, levelPx);
+    PhysicsSystem::Update(registry, MagicPortalsLayer::kTick);
+    Input::TickInput down;
+    down.mousePosition = pointer;
+    down.down = {MagicPortalsLayer::kTap};
+    down.pressed = {MagicPortalsLayer::kTap};
+    Input::BeginReplayedTick(down);
+    layer.OnFixedUpdate(registry, MagicPortalsLayer::kTick);
+    Input::EndReplayedTick();
+    PhysicsSystem::Update(registry, MagicPortalsLayer::kTick);
+    Input::TickInput up;
+    up.mousePosition = pointer;
+    up.released = {MagicPortalsLayer::kTap};
+    Input::BeginReplayedTick(up);
+    layer.OnFixedUpdate(registry, MagicPortalsLayer::kTick);
+    Input::EndReplayedTick();
+}
+
+// The bodies of the torch's wall in the registry, found by the tag its builder gives them: not through any list of the level's.
+std::size_t WallBodies(entt::registry& registry) {
+    std::size_t found = 0;
+    for (auto [entity, tag, hull] : registry.view<TagComponent, ConvexHullColliderComponent>().each()) {
+        (void)entity;
+        (void)hull;
+        if (tag.tag == kTorchWall) ++found;
+    }
+    return found;
+}
+
+// 4-27: the torch is shot from where the player starts, and the same tap again as soon as it is lit puts it out again INSIDE the wall's 1500 ms (the
+// first shot's flight is 69 ticks and the second's is the same, which is 71 on from the lighting against the wall's 94). Before the fix that built a
+// second wall over the standing one and lost the first: two hulls, the first for the rest of the run. Then the level is retried and then left, and the
+// registry is what a fresh load of each level has, hulls included - which is the census that could not see the leak before this step counted them.
+void AnEarlyPutOutOfTheTorchLeavesNothingOfTheLevelBehind() {
+    const Snapshot freshTorch = FreshSnapshot(kTorchLevel, kCensusTicks);
+    if (!freshTorch.ok) return;
+    CHECK_MSG(freshTorch.census.hulls > 0, "the fresh census holds the level's hulls");
+
+    Log::Clear();
+    Rig rig(kTorchLevel);
+    if (!rig.ok) return;
+    const auto torch = [&rig]() -> const MagicPortals::Torch::State& { return rig.layer.SimLevel()->torch; };
+    CHECK_MSG(!torch().lights.empty() && torch().wall.present && torch().wall.name == kTorchWall, std::string(kTorchLevel) + " has the torch and the wall the case is written for");
+    if (torch().lights.empty() || !torch().wall.present) return;
+    CHECK_EQ(WallBodies(rig.registry), std::size_t{1});
+    const glm::dvec2 torchPx = torch().lights[0].atPx;
+
+    idle(rig.layer, rig.registry, 29);
+    ShootAt(rig.layer, rig.registry, torchPx);
+    int tick = 0;
+    for (; tick < 300 && !torch().lights[0].lit; ++tick) idle(rig.layer, rig.registry);
+    CHECK_MSG(torch().lights[0].lit, "a tap at the torch from the start lights it (the recorded route's)");
+    if (!torch().lights[0].lit) return;
+
+    // The second tap, at once: lit now, so the wall has 94 ticks to go and the shot needs about 71.
+    ShootAt(rig.layer, rig.registry, torchPx);
+    for (tick = 0; tick < 300 && torch().putOut == 0; ++tick) idle(rig.layer, rig.registry);
+    CHECK_MSG(torch().putOut == 1, "the second tap puts the torch out");
+    CHECK_MSG(!torch().wall.gone && torch().wallsGone == 0, "inside the wall's fade: the wall never went");
+    if (torch().putOut != 1 || torch().wall.gone) return;
+    idle(rig.layer, rig.registry, 150);
+    CHECK_MSG(WallBodies(rig.registry) == 1, "the wall stands as ONE body of it, not two: " + std::to_string(WallBodies(rig.registry)));
+
+    // Retried: the new life's own wall, and the census of a fresh load.
+    press(rig.layer, rig.registry, MagicPortalsLayer::kRetry);
+    if (!Reloaded(rig.layer, kTorchLevel, "R")) return;
+    TickToAge(rig.layer, rig.registry, freshTorch.ageMs);
+    CHECK_MSG(WallBodies(rig.registry) == 1, "after the retry the wall is one body: " + std::to_string(WallBodies(rig.registry)));
+    const Census retried = CensusOf(rig.registry, freshTorch.names);
+    CHECK_MSG(retried == freshTorch.census, std::string(kTorchLevel) + " after the put-out and a retry the registry differs from a fresh load: " + DeltaOf(freshTorch.census, retried));
+
+    // Left: the next level holds what a fresh load of it holds, and nothing of this one.
+    press(rig.layer, rig.registry, MagicPortalsLayer::kSkip);
+    const bool away = rig.layer.Current() != nullptr && !IsAt(rig.layer, kTorchLevel) && rig.layer.SimLevel() != nullptr;
+    CHECK_MSG(away, "N takes the layer to the next level");
+    if (!away) return;
+    const std::string next = rig.layer.Current()->name;
+    const Snapshot freshNext = FreshSnapshot(next, kCensusTicks);
+    if (!freshNext.ok) return;
+    TickToAge(rig.layer, rig.registry, freshNext.ageMs);
+    CHECK_MSG(WallBodies(rig.registry) == 0, next + ": a body of " + kTorchWall + " is in the registry of another level: " + std::to_string(WallBodies(rig.registry)));
+    const Census left = CensusOf(rig.registry, freshNext.names);
+    CHECK_MSG(left == freshNext.census, next + " after the torch level the registry differs from a fresh load: " + DeltaOf(freshNext.census, left));
+
+    // And all of it with the sweep, and the guards, silent: the bodies were taken down where they were made.
+    CHECK_MSG(GuardLines() == 0, "the put-out, the retry and the skip left the sweep or a guard something to say (" + std::to_string(GuardLines()) + " line(s))");
+}
+
+// The sweep at the end of unloadLevel: an entity that holds a collider or a rigid body when a level has been unloaded is removed, and the log says
+// which. What held one before the layer was attached (the engine's own, a rig's) is not the layer's, and an entity with no body is not touched.
+void AStrayColliderIsRemovedWhenALevelIsUnloadedAndSaidSo() {
+    entt::registry registry;
+    const entt::entity before = registry.create();
+    registry.emplace<TagComponent>(before, TagComponent{"held_before_the_layer"});
+    registry.emplace<TransformComponent>(before).position = glm::vec3(900.0f, 900.0f, 0.0f); // far from any level, which the physics step walks
+    registry.emplace<BoxColliderComponent>(before);
+    publishViewport(registry);
+    MagicPortalsLayer layer(RestartPaths(), "level0");
+    layer.OnAttach(registry);
+    const bool ok = layer.LoadError().empty() && layer.SimLevel() != nullptr;
+    CHECK_MSG(ok, "level0: " + layer.LoadError());
+    if (!ok) return;
+    idle(layer, registry, 5);
+
+    const auto stray = [&registry](const char* name) {
+        const entt::entity entity = registry.create();
+        registry.emplace<TagComponent>(entity, TagComponent{name});
+        return entity;
+    };
+    const entt::entity box = stray("stray_box");
+    registry.emplace<BoxColliderComponent>(box);
+    const entt::entity sphere = stray("stray_sphere");
+    registry.emplace<SphereColliderComponent>(sphere);
+    const entt::entity capsule = stray("stray_capsule");
+    registry.emplace<CapsuleColliderComponent>(capsule);
+    const entt::entity hull = stray("stray_hull");
+    registry.emplace<ConvexHullColliderComponent>(hull);
+    const entt::entity rigid = stray("stray_rigid_body");
+    registry.emplace<RigidBodyComponent>(rigid);
+    const entt::entity both = stray("stray_box_and_rigid_body");
+    registry.emplace<BoxColliderComponent>(both);
+    registry.emplace<RigidBodyComponent>(both);
+    const entt::entity plain = stray("no_body_at_all");
+
+    Log::Clear();
+    layer.OnDetach(registry);
+
+    for (const entt::entity gone : {box, sphere, capsule, hull, rigid, both}) {
+        CHECK_MSG(!registry.valid(gone), "an entity holding a collider or a rigid body is removed when the level is unloaded");
+    }
+    CHECK_MSG(registry.valid(plain), "an entity with no body is not the sweep's");
+    CHECK_MSG(registry.valid(before) && registry.all_of<BoxColliderComponent>(before), "nor is one that held a body before the layer was attached");
+
+    std::set<std::string> said;
+    for (const Log::Entry& entry : Log::Snapshot()) {
+        if (entry.category != "Magic Portals" || entry.message.find("left behind by the level") == std::string::npos) continue;
+        for (const char* name : {"stray_box ", "stray_sphere ", "stray_capsule ", "stray_hull ", "stray_rigid_body ", "stray_box_and_rigid_body ", "held_before_the_layer", "no_body_at_all"}) {
+            if (entry.message.find(name) != std::string::npos) said.insert(name);
+        }
+    }
+    CHECK_MSG(said.size() == 6 && said.count("held_before_the_layer") == 0 && said.count("no_body_at_all") == 0,
+              "the log names each of the six, by tag, and no other: " + std::to_string(said.size()) + " named");
+    CHECK_MSG(GuardLines() == 6, "and says it once for each: " + std::to_string(GuardLines()) + " line(s)");
+    CHECK_MSG(registry.view<RigidBodyComponent>().size() == 0 && registry.view<BoxColliderComponent>().size() == 1 &&
+                  registry.view<SphereColliderComponent>().size() == 0 && registry.view<ConvexHullColliderComponent>().size() == 0,
+              "and the registry holds the one body that was there before");
+}
+
 void runTests() {
     // First: it finds the knight levels the rest runs over.
     EveryLevelLeavesNoBodyBehindWhenItIsDetached();
@@ -627,6 +828,8 @@ void runTests() {
     AfterThreeRetriesTheKnightsStandWhereAFreshLoadsDo(kStallLevelA);
     AfterThreeRetriesTheKnightsStandWhereAFreshLoadsDo(kStallLevelB);
     AKnightFreeLevelPlaysTheSameAfterThreeRetries();
+    AnEarlyPutOutOfTheTorchLeavesNothingOfTheLevelBehind();
+    AStrayColliderIsRemovedWhenALevelIsUnloadedAndSaidSo();
 }
 
 } // namespace
